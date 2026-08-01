@@ -1,0 +1,6 @@
+.beads/
+.gc/
+node_modules/
+.pr-watch/
+.worktrees/
+packs.lock

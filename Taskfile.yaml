@@ -1,0 +1,71 @@
+---
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: "3"
+
+dotenv: [.env]
+
+tasks:
+  default:
+    silent: true
+    cmd: task --list
+
+  init:
+    desc: Install project tools and Git hooks
+    cmds:
+      - mise install
+      - bun install
+      - lefthook install
+
+  city:start:
+    desc: Start the local Gas City supervisor
+    cmd: gc start
+
+  city:stop:
+    desc: Stop the local Gas City supervisor
+    cmd: gc stop
+
+  city:check:
+    desc: Validate the Gas City pack and resolved configuration
+    cmds:
+      - gc lint .
+      - gc config show >/dev/null
+
+  review:
+    desc: Dispatch one PR review (task review -- --pr URL)
+    deps: [city:start]
+    cmd: ./scripts/dispatch-review.sh {{.CLI_ARGS}}
+
+  watch:once:
+    desc: Dispatch reviews for currently requested PRs
+    deps: [city:start]
+    cmd: ./scripts/watch-prs.sh {{.CLI_ARGS}}
+
+  watch:
+    desc: Poll and dispatch reviews (task watch -- --repo OWNER/REPO)
+    deps: [city:start]
+    cmd: ./scripts/watch-prs.sh --watch {{.CLI_ARGS}}
+
+  notify:
+    desc: Run a notification hook (task notify -- --event EVENT --pr URL --hook PATH)
+    cmd: ./scripts/notify.sh {{.CLI_ARGS}}
+
+  state:clear:
+    desc: Clear local PR dispatch state
+    cmds:
+      - test ! -e .pr-watch || trash .pr-watch
+
+  format:
+    desc: Format project files with Prettier
+    cmd: bunx prettier --write .
+
+  format:check:
+    desc: Check project formatting with Prettier
+    cmd: bunx prettier --check .
+
+  check:
+    desc: Run configuration and formatting checks
+    deps: [city:check, format:check]
+
+  test:
+    desc: Run watcher integration tests
+    cmd: ./scripts/test.sh

@@ -1,0 +1,13 @@
+{
+  "name": "pr-watch",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "./scripts/test.sh"
+  },
+  "devDependencies": {
+    "prettier": "^3.8.2"
+  }
+}

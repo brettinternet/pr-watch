@@ -9,3 +9,12 @@ hooks/
 *.db
 .beads-credential-key
 .beads/proxieddb/
+
+
+# Local configuration and watcher state
+.env
+.pr-watch/
+.worktrees/
+
+# JavaScript tooling
+node_modules/

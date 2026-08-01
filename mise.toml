@@ -1,0 +1,10 @@
+[tools]
+bun = "latest"
+"github:gastownhall/gascity" = "latest"
+gh = "latest"
+lefthook = "latest"
+task = "latest"
+
+[settings]
+disable_backends = ["asdf"]
+npm.bun = true
