@@ -141,6 +141,10 @@ if [[ ${1:-} == which && ${2:-} == python ]]; then
   command -v python
   exit
 fi
+if [[ ${1:-} == exec && ${2:-} == uv && ${3:-} == -- ]]; then
+  shift 3
+  exec "$@"
+fi
 if [[ ${1:-} == exec && ${2:-} == -- ]]; then
   shift 2
   exec "$@"
