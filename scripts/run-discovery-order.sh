@@ -26,26 +26,40 @@ fi
 export GC_CITY="$city_root"
 export GC_CITY_PATH="$city_root"
 
-scope_count=0
-for scope_var in PR_WATCH_REPOSITORY PR_WATCH_ORGANIZATION PR_WATCH_USER; do
-  if [[ -n ${!scope_var:-} ]]; then
-    ((scope_count += 1))
-  fi
-done
-if ((scope_count > 1)); then
-  printf '%s\n' 'Configure at most one of PR_WATCH_REPOSITORY, PR_WATCH_ORGANIZATION, or PR_WATCH_USER in .env.' >&2
-  exit 2
-fi
-
 case ${1:-} in
   review)
-    exec "$city_root/scripts/watch-review-requests.sh"
+    lease_kind=review
+    watcher="$city_root/scripts/watch-review-requests.sh"
     ;;
   owned-prs)
-    exec "$city_root/scripts/watch-owned-prs.sh"
+    lease_kind=babysit
+    watcher="$city_root/scripts/watch-owned-prs.sh"
     ;;
   *)
     printf 'Usage: %s {review|owned-prs}\n' "$0" >&2
     exit 2
     ;;
 esac
+
+if "$city_root/scripts/watcher-control.sh" check "$lease_kind"; then
+  :
+else
+  exit_code=$?
+  if ((exit_code == 3)); then
+    exit 0
+  fi
+  exit "$exit_code"
+fi
+
+scope_count=0
+for scope_var in PR_WATCH_REPOSITORY PR_WATCH_ORGANIZATION PR_WATCH_USER; do
+  if [[ -n ${!scope_var:-} ]]; then
+    ((scope_count += 1))
+  fi
+done
+if ((scope_count != 1)); then
+  printf '%s\n' 'Configure exactly one of PR_WATCH_REPOSITORY, PR_WATCH_ORGANIZATION, or PR_WATCH_USER in .env.' >&2
+  exit 2
+fi
+
+exec "$watcher"

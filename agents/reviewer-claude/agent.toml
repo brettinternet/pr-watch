@@ -1,1 +1,2 @@
 provider = "claude"
+max_active_sessions = 1

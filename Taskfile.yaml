@@ -31,6 +31,18 @@ tasks:
     desc: Stop the local Gas City supervisor
     cmd: gc stop
 
+  city:resume:
+    desc: Clear Gas City suspension without enabling either watcher
+    cmd: gc resume
+
+  emergency:stop:
+    desc: Revoke watcher leases, suspend the city, force-stop sessions, and verify shutdown
+    cmd: ./scripts/emergency-stop.sh
+
+  emergency:clear:
+    desc: Clear only the PR Watch emergency latch; does not resume or start Gas City
+    cmd: ./scripts/watcher-control.sh emergency clear
+
   city:check:
     desc: Validate the Gas City pack and resolved configuration
     cmds:
@@ -56,9 +68,11 @@ tasks:
     cmd: ./scripts/watch-review-requests.sh {{.CLI_ARGS}}
 
   review:watch:
-    desc: Start Gas City and trigger requested-review discovery once
-    deps: [city:start]
-    cmd: gc order run review-discovery
+    desc: Grant a bounded review lease, start Gas City, and trigger discovery (--minutes required)
+    cmds:
+      - ./scripts/watcher-control.sh grant review {{.CLI_ARGS}}
+      - task: city:start
+      - gc order run review-discovery
 
   review:status:
     desc: Show requested-review and runner status
@@ -75,9 +89,11 @@ tasks:
     cmd: ./scripts/watch-owned-prs.sh {{.CLI_ARGS}}
 
   babysit:watch:
-    desc: Start Gas City and trigger owned-PR discovery once
-    deps: [city:start]
-    cmd: gc order run owned-prs-discovery
+    desc: Grant a bounded babysit lease, start Gas City, and trigger discovery (--minutes required)
+    cmds:
+      - ./scripts/watcher-control.sh grant babysit {{.CLI_ARGS}}
+      - task: city:start
+      - gc order run owned-prs-discovery
 
   notify:
     desc: Run a notification hook (task notify -- --event EVENT --pr URL --hook PATH)

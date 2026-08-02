@@ -17,12 +17,13 @@ USAGE = """Usage: scripts/watch-owned-prs.sh [--repo OWNER/REPO | --org ORG | --
 Finds open pull requests authored by the authenticated GitHub user and
 dispatches one long-lived babysitter per PR and babysitting policy.
 
-Scope (optional; at most one):
+Scope (exactly one unless explicitly global):
   --repo OWNER/REPO          One repository (PR_WATCH_REPOSITORY)
   --org ORG                  Repositories owned by an organization (PR_WATCH_ORGANIZATION)
   --user USER                Repositories owned by a user (PR_WATCH_USER)
+  --all-repositories         Explicit one-shot search across every accessible repository
 
-With no scope, searches all repositories accessible to the authenticated user.
+Recurring discovery never permits an all-repositories search.
 
 Options:
   --reviewer USER            Reviewer to request and await (PR_WATCH_BABYSIT_REVIEWER)
@@ -46,6 +47,7 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         "repository": env_default("PR_WATCH_REPOSITORY"),
         "organization": env_default("PR_WATCH_ORGANIZATION"),
         "user": env_default("PR_WATCH_USER"),
+        "all_repositories": False,
         "reviewer": env_default("PR_WATCH_BABYSIT_REVIEWER"),
         "search_query": env.get("PR_WATCH_BABYSIT_SEARCH_QUERY", ""),
         "instructions": env_default("PR_WATCH_BABYSIT_INSTRUCTIONS"),
@@ -78,6 +80,18 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         if option in ("-h", "--help"):
             print(USAGE, end="")
             raise SystemExit(0)
+        if option == "--all-repositories":
+            if cli_scope:
+                print("--all-repositories cannot be combined with --repo, --org, or --user.", file=sys.stderr)
+                raise SystemExit(2)
+            if any(config[name] for name in ("repository", "organization", "user")):
+                print("--all-repositories conflicts with configured PR_WATCH_* scope.", file=sys.stderr)
+                raise SystemExit(2)
+            cli_scope = option
+            config["all_repositories"] = True
+            config["repository"] = config["organization"] = config["user"] = ""
+            index += 1
+            continue
         key = value_options.get(option)
         if key is None:
             print(f"Unknown option: {option}", file=sys.stderr)
@@ -117,8 +131,12 @@ def parse_args(argv: list[str]) -> dict[str, object]:
     elif not config["instructions"]:
         config["instructions"] = "Keep CI green and address valid review feedback with minimal, tested fixes."
 
-    if sum(bool(scope) for scope in (config["repository"], config["organization"], config["user"])) > 1:
-        print("Specify at most one scope: --repo, --org, or --user.", file=sys.stderr)
+    scope_count = sum(bool(scope) for scope in (config["repository"], config["organization"], config["user"]))
+    if bool(config["all_repositories"]) and scope_count:
+        print("--all-repositories cannot be combined with a configured scope.", file=sys.stderr)
+        raise SystemExit(2)
+    if not config["all_repositories"] and scope_count != 1:
+        print("Specify exactly one scope: --repo, --org, or --user (or use --all-repositories explicitly).", file=sys.stderr)
         raise SystemExit(2)
     provider = str(config["provider"])
     if provider not in {"claude", "codex", "omp"}:

@@ -18,6 +18,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from review_safety import (
+    RATE_LIMIT_EXIT_CODE,
+    SAFETY_EXIT_CODE,
+    RateLimitError,
+    SafetyError,
+    canonicalize_pr_url,
+    resolve_scope,
+    reserve_dispatch_and_issue_authorization,
+)
+
 
 DEFAULT_INSTRUCTIONS = "Review for correctness, security, regressions, and missing tests."
 USAGE = """Usage: scripts/dispatch-review.sh --pr URL [options]
@@ -33,6 +43,10 @@ Options:
   --target AGENT           Override the selected provider's reviewer agent (PR_WATCH_TARGET)
   --state-dir PATH         Local event state (default: .pr-watch/review-requests)
   --head-oid OID           Head revision for durable dispatch evidence
+  --repo OWNER/REPO        Authorize this repository for this dispatch
+  --org ORGANIZATION       Authorize repositories owned by this organization
+  --user USER              Authorize repositories owned by this user
+  --all-repositories       Explicitly allow any repository (CLI-only; no configured scope)
   -h, --help               Show this help
 
 When --hook is omitted, setting both PUSHOVER_TOKEN and PUSHOVER_USER_KEY uses
@@ -50,7 +64,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         return os.environ.get(name) or default
 
     working_dir = os.environ.get("PWD") or os.getcwd()
-    values = {
+    values: dict[str, Any] = {
         "pr_url": env_or("PR_WATCH_PR_URL", ""),
         "instructions": os.environ.get("PR_WATCH_INSTRUCTIONS", ""),
         "instructions_file": os.environ.get("PR_WATCH_INSTRUCTIONS_FILE", ""),
@@ -62,6 +76,10 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
             os.path.join(os.environ.get("GC_CITY") or working_dir, ".pr-watch", "review-requests"),
         ),
         "head_oid": os.environ.get("PR_WATCH_HEAD_OID", ""),
+        "repository": os.environ.get("PR_WATCH_REPOSITORY", ""),
+        "organization": os.environ.get("PR_WATCH_ORGANIZATION", ""),
+        "user": os.environ.get("PR_WATCH_USER", ""),
+        "all_repositories": False,
     }
     options = {
         "--pr": "pr_url",
@@ -72,13 +90,25 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "--target": "target",
         "--state-dir": "state_dir",
         "--head-oid": "head_oid",
+        "--repo": "repository",
+        "--org": "organization",
+        "--user": "user",
     }
+    cli_scope = ""
     index = 0
     while index < len(argv):
         option = argv[index]
         if option in ("-h", "--help"):
             print(USAGE, end="")
             return None, 0
+        if option == "--all-repositories":
+            if cli_scope or any(values[name] for name in ("repository", "organization", "user")):
+                print("--all-repositories conflicts with configured repository scope.", file=sys.stderr)
+                return None, 2
+            cli_scope = option
+            values["all_repositories"] = True
+            index += 1
+            continue
         key = options.get(option)
         if key is None:
             print(f"Unknown option: {option}", file=sys.stderr)
@@ -90,6 +120,13 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
             print(f"missing value for {option}", file=sys.stderr)
             return None, 2
         values[key] = argv[index + 1]
+        if option in {"--repo", "--org", "--user"}:
+            if cli_scope and cli_scope != option:
+                print("Specify exactly one scope: --repo, --org, or --user.", file=sys.stderr)
+                return None, 2
+            cli_scope = option
+            values["repository"] = values["organization"] = values["user"] = ""
+            values[key] = argv[index + 1]
         if key == "instructions":
             values["instructions_file"] = ""
         elif key == "instructions_file":
@@ -197,11 +234,6 @@ def main(argv: list[str]) -> int:
     if not pr_url:
         return fail("A pull-request URL is required (--pr or PR_WATCH_PR_URL).")
 
-    provider = values["provider"]
-    if provider not in {"claude", "codex", "omp"}:
-        return fail(f"Unsupported provider: {provider} (expected claude, codex, or omp).")
-    target = values["target"] or f"reviewer-{provider}"
-
     hook = values["hook"]
     pushover_token = os.environ.get("PUSHOVER_TOKEN", "")
     pushover_user = os.environ.get("PUSHOVER_USER_KEY", "")
@@ -217,6 +249,24 @@ def main(argv: list[str]) -> int:
     if hook and not os.path.isabs(hook):
         hook = os.path.abspath(hook)
 
+    try:
+        pr_url = canonicalize_pr_url(pr_url)
+        safety_environment = dict(os.environ)
+        safety_environment["PR_WATCH_REPOSITORY"] = str(values["repository"])
+        safety_environment["PR_WATCH_ORGANIZATION"] = str(values["organization"])
+        safety_environment["PR_WATCH_USER"] = str(values["user"])
+        scope = resolve_scope(
+            pr_url,
+            all_repositories=bool(values["all_repositories"]),
+            env=safety_environment,
+        )
+    except SafetyError as exc:
+        return fail(str(exc), SAFETY_EXIT_CODE)
+    provider = values["provider"]
+    if provider not in {"claude", "codex", "omp"}:
+        return fail(f"Unsupported provider: {provider} (expected claude, codex, or omp).")
+    target = values["target"] or f"reviewer-{provider}"
+
     state_dir_arg = values["state_dir"]
     state_dir = Path(state_dir_arg)
     try:
@@ -229,6 +279,13 @@ def main(argv: list[str]) -> int:
         instructions.encode() + b"\0" + provider.encode() + b"\0" + target.encode()
     ).hexdigest()
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    try:
+        review_authorization = reserve_dispatch_and_issue_authorization(pr_url, scope)
+    except RateLimitError as exc:
+        return fail(str(exc), RATE_LIMIT_EXIT_CODE)
+    except SafetyError as exc:
+        return fail(str(exc), SAFETY_EXIT_CODE)
 
     head_oid = values["head_oid"]
     if not head_oid and shutil.which("gh"):
@@ -262,6 +319,8 @@ def main(argv: list[str]) -> int:
         f"notification_hook={hook}",
         "--var",
         f"state_dir={state_dir_arg}",
+        "--var",
+        f"review_authorization={review_authorization}",
     ]
     try:
         dispatch = subprocess.run(

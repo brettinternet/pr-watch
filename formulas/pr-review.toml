@@ -11,6 +11,10 @@ formula_compiler = ">=2.0.0"
 description = "GitHub pull-request URL to review"
 required = true
 
+[vars.review_authorization]
+description = "Single-use authorization issued by the review dispatcher"
+required = true
+
 [vars.review_instructions]
 description = "Additional review criteria supplied by the watcher caller"
 default = "Review for correctness, security, regressions, and missing tests."
@@ -32,6 +36,10 @@ id = "review"
 title = "Review {{pr_url}}"
 description = """
 Review {{pr_url}} and publish the review on GitHub.
+
+Publication is authorized only through:
+`$GC_CITY/scripts/publish-review.sh --authorization {{review_authorization}} --pr {{pr_url}} -- [gh pr review flags]`.
+Never invoke `gh pr review` directly.
 
 Requested reviewer provider: {{provider}}
 
