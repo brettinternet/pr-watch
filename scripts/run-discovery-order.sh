@@ -13,7 +13,9 @@ fi
 city_root=$PWD
 
 # Recurring filters come from persistent configuration, not controller launch state.
-unset PR_WATCH_REPOSITORY PR_WATCH_ORGANIZATION PR_WATCH_USER
+unset \
+  PR_WATCH_REPOSITORY PR_WATCH_ORGANIZATION PR_WATCH_USER \
+  PR_WATCH_BLOCKED_ORGANIZATIONS PR_WATCH_BLOCKED_USERS PR_WATCH_BLOCKED_REPOSITORIES
 if [[ -f .env ]]; then
   set -a
   # This file is the trusted, city-local persistent watcher configuration.

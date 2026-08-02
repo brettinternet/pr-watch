@@ -113,6 +113,16 @@ task review:once -- \
 
 The query is an additional constraint; the watcher still enforces open state, the configured review-requested filter, and any configured scope. The same query applies to delayed revalidation and `task review:status`.
 
+Exclude organizations, PR authors, or repositories from both watcher searches and status with whitespace-separated environment values:
+
+```dotenv
+PR_WATCH_BLOCKED_ORGANIZATIONS=archived-org another-org
+PR_WATCH_BLOCKED_USERS=bot-user
+PR_WATCH_BLOCKED_REPOSITORIES=acme/legacy-repo
+```
+
+The equivalent one-shot options are repeatable: `--block-org ORG`, `--block-user USER`, and `--block-repo OWNER/REPO`. These compile to GitHub `-org:`, `-author:`, and `-repo:` exclusions and are combined with `--search-query`. Direct dispatch commands bypass discovery blocklists by design.
+
 ### Dispatch one PR directly
 
 ```sh
@@ -400,7 +410,7 @@ Notification hooks are trusted local executables and receive the PR URL through 
 
 ## Configuration reference
 
-CLI flags override their matching environment variables. Dispatch requires exactly one scope. A global one-shot requires `--all-repositories` with all scope variables unset; recurring discovery is never global.
+CLI flags override their matching environment variables; repeatable blocklist flags add to configured blocklists. Dispatch requires exactly one scope. A global one-shot requires `--all-repositories` with all scope variables unset; recurring discovery is never global.
 
 | Environment variable              | Purpose                                                            | Default                                               |
 | --------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------- |
@@ -410,6 +420,9 @@ CLI flags override their matching environment variables. Dispatch requires exact
 | `PR_WATCH_REVIEW_REQUESTED`       | Filter by requested reviewer; empty watches all matching PRs.      | `@me`                                                 |
 | `PR_WATCH_REQUIRED_CHECKS`        | Require all required GitHub checks before review dispatch.         | `true`                                                |
 | `PR_WATCH_SEARCH_QUERY`           | Additional GitHub search qualifiers.                               | —                                                     |
+| `PR_WATCH_BLOCKED_ORGANIZATIONS`  | Whitespace-separated repository organizations to exclude.          | —                                                     |
+| `PR_WATCH_BLOCKED_USERS`          | Whitespace-separated PR authors to exclude.                        | —                                                     |
+| `PR_WATCH_BLOCKED_REPOSITORIES`   | Whitespace-separated `OWNER/REPO` values to exclude.               | —                                                     |
 | `PR_WATCH_INSTRUCTIONS`           | Additional review criteria.                                        | Correctness, security, regressions, and missing tests |
 | `PR_WATCH_INSTRUCTIONS_FILE`      | Read additional review criteria from a text file.                  | —                                                     |
 | `PR_WATCH_PROVIDER`               | `codex`, `claude`, or `omp`.                                       | `codex`                                               |

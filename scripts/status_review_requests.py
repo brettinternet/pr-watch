@@ -12,6 +12,8 @@ import subprocess
 import sys
 from typing import Any, NoReturn
 
+from watcher_runtime import blocklist_qualifiers, parse_blocklists
+
 
 DETAIL_FIELDS = (
     "url,headRefOid,isDraft,mergeStateStatus,mergeable,reviewDecision,"
@@ -23,6 +25,7 @@ def usage() -> str:
     return (
         "Usage: scripts/status-review-requests.sh [--repo OWNER/REPO | --org ORG | --user USER] "
         "[--review-requested USER | --no-review-requested] [--search-query QUERY] "
+        "[--block-org ORG] [--block-user USER] [--block-repo OWNER/REPO] "
         "[--state-dir PATH] [--stale-after SECONDS] [--json]\n"
         "Show review-requested PR pipeline and merge-readiness status.\n"
         "With no scope, search all repositories accessible to the authenticated user."
@@ -46,6 +49,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--review-requested")
     parser.add_argument("--no-review-requested", action="store_true")
     parser.add_argument("--search-query")
+    parser.add_argument("--block-org", action="append", default=[])
+    parser.add_argument("--block-user", action="append", default=[])
+    parser.add_argument("--block-repo", action="append", default=[])
     parser.add_argument("--state-dir")
     parser.add_argument("--stale-after")
     parser.add_argument("--json", dest="json_output", action="store_true")
@@ -58,6 +64,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         print(f"Unknown option: {unknown[0]}", file=sys.stderr)
         print(usage(), file=sys.stderr)
         raise SystemExit(2)
+    try:
+        args.blocklists = parse_blocklists(
+            organizations=args.block_org,
+            users=args.block_user,
+            repositories=args.block_repo,
+        )
+    except ValueError as error:
+        parser.error(str(error))
     return args
 
 
@@ -200,6 +214,8 @@ def main(argv: list[str]) -> int:
     state_dir = Path(args.state_dir if args.state_dir is not None else env.get("PR_WATCH_STATE_DIR") or (Path(default_state) / ".pr-watch" / "review-requests"))
     stale_after_value = args.stale_after if args.stale_after is not None else (env.get("PR_WATCH_HEARTBEAT_STALE_AFTER") or "900")
 
+    blocklists = args.blocklists
+
     scopes = [value for value in (repository, organization, user) if value]
     if len(scopes) > 1:
         print("Specify at most one scope: --repo, --org, or --user.", file=sys.stderr)
@@ -219,8 +235,11 @@ def main(argv: list[str]) -> int:
         search_args.extend(["--owner", organization])
     elif user:
         search_args.extend(["--owner", user])
+    query_parts = blocklist_qualifiers(blocklists)
     if search_query:
-        search_args.extend(["--", search_query])
+        query_parts.append(search_query)
+    if query_parts:
+        search_args.extend(["--", " ".join(query_parts)])
     returncode, stdout, stderr = run_command(search_args)
     search_error = stderr if returncode else ""
     requested_pr_urls = stdout.rstrip("\n").splitlines() if returncode == 0 else []

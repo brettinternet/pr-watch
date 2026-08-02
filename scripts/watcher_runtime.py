@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from abc import ABC, abstractmethod
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -20,6 +21,58 @@ def timestamp() -> str:
 
 def compact_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+GITHUB_IDENTIFIER = re.compile(r"^[A-Za-z0-9_.-]+$")
+BLOCKLIST_ENV_VARS = {
+    "organizations": "PR_WATCH_BLOCKED_ORGANIZATIONS",
+    "users": "PR_WATCH_BLOCKED_USERS",
+    "repositories": "PR_WATCH_BLOCKED_REPOSITORIES",
+}
+
+
+def parse_blocklists(
+    env: Mapping[str, str] | None = None,
+    *,
+    organizations: Iterable[str] = (),
+    users: Iterable[str] = (),
+    repositories: Iterable[str] = (),
+) -> dict[str, list[str]]:
+    """Parse and validate shared search blocklists from env and CLI values."""
+    values = os.environ if env is None else env
+    result: dict[str, list[str]] = {key: [] for key in BLOCKLIST_ENV_VARS}
+    cli_values = {"organizations": organizations, "users": users, "repositories": repositories}
+    for kind, env_name in BLOCKLIST_ENV_VARS.items():
+        entries = list(str(values.get(env_name, "")).split()) + [str(item) for item in cli_values[kind]]
+        for entry in entries:
+            if kind == "repositories":
+                parts = entry.split("/")
+                valid = len(parts) == 2 and all(GITHUB_IDENTIFIER.fullmatch(part) for part in parts)
+            else:
+                valid = bool(GITHUB_IDENTIFIER.fullmatch(entry))
+            if not valid:
+                label = {
+                    "organizations": "--block-org / PR_WATCH_BLOCKED_ORGANIZATIONS",
+                    "users": "--block-user / PR_WATCH_BLOCKED_USERS",
+                    "repositories": "--block-repo / PR_WATCH_BLOCKED_REPOSITORIES",
+                }[kind]
+                expected = "OWNER/REPO" if kind == "repositories" else "a GitHub owner identifier"
+                raise ValueError(f"{label} contains invalid value {entry!r}; expected {expected}.")
+            if not any(item.lower() == entry.lower() for item in result[kind]):
+                result[kind].append(entry)
+    return result
+
+
+def blocklist_qualifiers(blocklists: Mapping[str, Iterable[str]]) -> list[str]:
+    """Compile blocklists into GitHub search exclusions."""
+    qualifiers: list[str] = []
+    for item in blocklists.get("organizations", ()):
+        qualifiers.append(f"-org:{item}")
+    for item in blocklists.get("users", ()):
+        qualifiers.append(f"-author:{item}")
+    for item in blocklists.get("repositories", ()):
+        qualifiers.append(f"-repo:{item}")
+    return qualifiers
 
 
 class PollingWatcher(ABC):

@@ -20,6 +20,7 @@ import dispatch_babysit  # noqa: E402
 import status_review_requests as status_script  # noqa: E402
 import watch_owned_prs  # noqa: E402
 import watch_review_requests  # noqa: E402
+import watcher_runtime  # noqa: E402
 
 
 class DispatchReviewTests(unittest.TestCase):
@@ -102,6 +103,41 @@ class DispatchReviewTests(unittest.TestCase):
 
 
 class StatusTests(unittest.TestCase):
+    def test_status_blocklist_flags_and_environment_compile_query(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PR_WATCH_BLOCKED_ORGANIZATIONS": "Acme other",
+                "PR_WATCH_BLOCKED_USERS": "Bot",
+                "PR_WATCH_BLOCKED_REPOSITORIES": "Acme/widgets",
+            },
+            clear=True,
+        ):
+            args = status_script.parse_args(
+                ["--block-org", "acme", "--block-user", "human", "--block-repo", "x/y"]
+            )
+            values = watcher_runtime.parse_blocklists(
+                organizations=args.block_org, users=args.block_user, repositories=args.block_repo
+            )
+        self.assertEqual(values["organizations"], ["Acme", "other"])
+        self.assertEqual(values["users"], ["Bot", "human"])
+        self.assertEqual(values["repositories"], ["Acme/widgets", "x/y"])
+        self.assertEqual(
+            watcher_runtime.blocklist_qualifiers(values),
+            ["-org:Acme", "-org:other", "-author:Bot", "-author:human", "-repo:Acme/widgets", "-repo:x/y"],
+        )
+
+    def test_blocklist_validation_is_fail_closed(self) -> None:
+        for kwargs in (
+            {"organizations": ["bad value"]},
+            {"users": ["bad/value"]},
+            {"repositories": ["owner"]},
+            {"repositories": ["owner/repo/extra"]},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    watcher_runtime.parse_blocklists({}, **kwargs)
+
     def test_readiness_classifies_every_state(self) -> None:
         cases = [
             ({}, "probe failed", ("unknown", "probe_failed")),
@@ -363,6 +399,23 @@ class WatcherTests(unittest.TestCase):
         self.assertIn("--review-requested", args)
         self.assertEqual(args[-2:], ["--", "draft:false"])
 
+    def test_review_search_args_include_blocklists_in_raw_query(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
+            os.environ,
+            {
+                "PR_WATCH_BLOCKED_ORGANIZATIONS": "Acme",
+                "PR_WATCH_BLOCKED_USERS": "bot",
+                "PR_WATCH_BLOCKED_REPOSITORIES": "x/y",
+            },
+            clear=True,
+        ):
+            config = watch_review_requests.parse_args(
+                ["--repo", "acme/widgets", "--search-query", "draft:false", "--state-dir", directory]
+            )
+        assert config is not None
+        args = watch_review_requests.ReviewRequestWatcher(config).search_args()
+        self.assertEqual(args[-2:], ["--", "-org:Acme -author:bot -repo:x/y draft:false"])
+
     def test_wait_before_dispatch_propagates_sleep_failure(self) -> None:
         config: dict[str, object] = {
             "repository": "acme/widgets",
@@ -423,6 +476,16 @@ class OwnedPRWatcherTests(unittest.TestCase):
         self.assertTrue(any("author:brett" in arg and "org:acme" in arg for arg in args))
         self.assertNotIn("--review-requested", args)
         self.assertNotIn("draft:false", args)
+
+    def test_owned_search_args_include_shared_blocklists(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
+            os.environ, {"PR_WATCH_BLOCKED_USERS": "bot", "PR_WATCH_BLOCKED_REPOSITORIES": "x/y"}, clear=True
+        ):
+            config = watch_owned_prs.parse_args(["--all-repositories", "--state-dir", directory])
+        args = watch_owned_prs.OwnedPRWatcher(config).search_args("brett")
+        query = next(arg for arg in args if arg.startswith("searchQuery="))
+        self.assertIn("-author:bot", query)
+        self.assertIn("-repo:x/y", query)
 
     def test_draft_is_eligible_but_missing_head_repository_is_blocked(self) -> None:
         details: dict[str, object] = {

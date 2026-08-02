@@ -18,7 +18,7 @@ from review_safety import (
     direct_reviewer_requested,
     requested_reviewers_endpoint,
 )
-from watcher_runtime import PollingWatcher
+from watcher_runtime import PollingWatcher, blocklist_qualifiers, parse_blocklists
 
 
 USAGE = """Usage: scripts/watch-review-requests.sh [--repo OWNER/REPO | --org ORG | --user USER] [options]
@@ -41,6 +41,9 @@ Options:
   --required-checks         Dispatch only after required CI checks pass (default)
   --no-required-checks      Dispatch without waiting for required CI checks
   --search-query QUERY      Additional GitHub search query (PR_WATCH_SEARCH_QUERY)
+  --block-org ORG           Exclude organization (repeatable; PR_WATCH_BLOCKED_ORGANIZATIONS)
+  --block-user USER         Exclude PR author (repeatable; PR_WATCH_BLOCKED_USERS)
+  --block-repo OWNER/REPO   Exclude repository (repeatable; PR_WATCH_BLOCKED_REPOSITORIES)
   --instructions TEXT       Additional review instructions (PR_WATCH_INSTRUCTIONS)
   --instructions-file PATH  Read additional review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
   --hook PATH               Executable notification hook (PR_WATCH_HOOK)
@@ -86,6 +89,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "jitter_minutes": env_default("PR_WATCH_REVIEW_JITTER_MINUTES"),
         "limit": env_default("PR_WATCH_LIMIT", "30"),
         "max_dispatches": env_default("PR_WATCH_MAX_DISPATCHES", "1"),
+        "blocklists": {},
     }
     value_options = {
         "--repo": "repository", "--org": "organization", "--user": "user",
@@ -97,6 +101,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "--jitter-minutes": "jitter_minutes", "--limit": "limit",
         "--max-dispatches": "max_dispatches",
     }
+    cli_blocklists = {"organizations": [], "users": [], "repositories": []}
     cli_scope = ""
     i = 0
     while i < len(argv):
@@ -111,6 +116,18 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         if arg in {"--required-checks", "--no-required-checks"}:
             config["required_checks"] = arg == "--required-checks"
             i += 1
+            continue
+        blocklist_option = {
+            "--block-org": "organizations",
+            "--block-user": "users",
+            "--block-repo": "repositories",
+        }.get(arg)
+        if blocklist_option is not None:
+            if i + 1 >= len(argv):
+                print(f"missing value for {arg}", file=sys.stderr)
+                raise SystemExit(2)
+            cli_blocklists[blocklist_option].append(argv[i + 1])
+            i += 2
             continue
         if arg == "--all-repositories":
             if cli_scope:
@@ -159,6 +176,15 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         i += 2
     if config["instructions"] and config["instructions_file"]:
         print("--instructions and --instructions-file cannot be used together.", file=sys.stderr)
+        raise SystemExit(2)
+    try:
+        config["blocklists"] = parse_blocklists(
+            organizations=cli_blocklists["organizations"],
+            users=cli_blocklists["users"],
+            repositories=cli_blocklists["repositories"],
+        )
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
         raise SystemExit(2)
     instructions_file = str(config["instructions_file"])
     if instructions_file:
@@ -260,8 +286,11 @@ class ReviewRequestWatcher(PollingWatcher):
             args += ["--owner", self.organization]
         elif self.user:
             args += ["--owner", self.user]
+        query_parts = blocklist_qualifiers(cast(dict[str, list[str]], self.config.get("blocklists", {})))
         if self.config["search_query"]:
-            args += ["--", str(self.config["search_query"])]
+            query_parts.append(str(self.config["search_query"]))
+        if query_parts:
+            args += ["--", " ".join(query_parts)]
         return args
 
     def direct_reviewer_login(self) -> tuple[bool, str, str]:

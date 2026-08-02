@@ -7,9 +7,10 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import cast
 
 from watch_review_requests import env_default
-from watcher_runtime import PollingWatcher
+from watcher_runtime import PollingWatcher, blocklist_qualifiers, parse_blocklists
 
 
 USAGE = """Usage: scripts/watch-owned-prs.sh [--repo OWNER/REPO | --org ORG | --user USER] [options]
@@ -28,6 +29,9 @@ Recurring discovery never permits an all-repositories search.
 Options:
   --reviewer USER            Reviewer to request and await (PR_WATCH_BABYSIT_REVIEWER)
   --search-query QUERY       Additional GitHub search query (PR_WATCH_BABYSIT_SEARCH_QUERY)
+  --block-org ORG            Exclude organization (repeatable; PR_WATCH_BLOCKED_ORGANIZATIONS)
+  --block-user USER          Exclude PR author (repeatable; PR_WATCH_BLOCKED_USERS)
+  --block-repo OWNER/REPO    Exclude repository (repeatable; PR_WATCH_BLOCKED_REPOSITORIES)
   --instructions TEXT        Additional babysitting instructions (PR_WATCH_BABYSIT_INSTRUCTIONS)
   --instructions-file PATH   Read additional instructions from a file
   --hook PATH                Executable notification hook (PR_WATCH_HOOK)
@@ -59,7 +63,9 @@ def parse_args(argv: list[str]) -> dict[str, object]:
             "PR_WATCH_BABYSIT_STATE_DIR",
             os.path.join(env_default("GC_CITY", os.getcwd()), ".pr-watch", "owned-prs"),
         ),
+        "blocklists": {},
     }
+    cli_blocklists = {"organizations": [], "users": [], "repositories": []}
     value_options = {
         "--repo": "repository",
         "--org": "organization",
@@ -92,6 +98,18 @@ def parse_args(argv: list[str]) -> dict[str, object]:
             config["repository"] = config["organization"] = config["user"] = ""
             index += 1
             continue
+        blocklist_option = {
+            "--block-org": "organizations",
+            "--block-user": "users",
+            "--block-repo": "repositories",
+        }.get(option)
+        if blocklist_option is not None:
+            if index + 1 >= len(argv):
+                print(f"missing value for {option}", file=sys.stderr)
+                raise SystemExit(2)
+            cli_blocklists[blocklist_option].append(argv[index + 1])
+            index += 2
+            continue
         key = value_options.get(option)
         if key is None:
             print(f"Unknown option: {option}", file=sys.stderr)
@@ -120,6 +138,15 @@ def parse_args(argv: list[str]) -> dict[str, object]:
 
     if config["instructions"] and config["instructions_file"]:
         print("--instructions and --instructions-file cannot be used together.", file=sys.stderr)
+        raise SystemExit(2)
+    try:
+        config["blocklists"] = parse_blocklists(
+            organizations=cli_blocklists["organizations"],
+            users=cli_blocklists["users"],
+            repositories=cli_blocklists["repositories"],
+        )
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
         raise SystemExit(2)
     instructions_file = str(config["instructions_file"])
     if instructions_file:
@@ -181,6 +208,7 @@ class OwnedPRWatcher(PollingWatcher):
             qualifiers.append(f"org:{self.config['organization']}")
         elif self.config["user"]:
             qualifiers.append(f"user:{self.config['user']}")
+        qualifiers.extend(blocklist_qualifiers(cast(dict[str, list[str]], self.config.get("blocklists", {}))))
         if self.config["search_query"]:
             qualifiers.append(str(self.config["search_query"]))
         query = """query($endCursor:String,$searchQuery:String!){
