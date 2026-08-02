@@ -6,6 +6,10 @@ set -euo pipefail
 : "${PR_WATCH_EVENT:?PR_WATCH_EVENT is required}"
 : "${PR_WATCH_PR_URL:?PR_WATCH_PR_URL is required}"
 
+if [[ $PR_WATCH_EVENT != reviewed ]]; then
+  exit 0
+fi
+
 curl --fail --silent --show-error \
   --form-string "token=$PUSHOVER_TOKEN" \
   --form-string "user=$PUSHOVER_USER_KEY" \

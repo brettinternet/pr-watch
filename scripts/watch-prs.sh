@@ -20,6 +20,8 @@ Options:
   --provider NAME           claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT            Override the selected provider's reviewer agent (PR_WATCH_TARGET)
   --state-dir PATH          Local dispatch state (PR_WATCH_STATE_DIR; default: .pr-watch)
+  --timeout SECONDS         Wait before each new review dispatch (PR_WATCH_REVIEW_TIMEOUT; default: 0)
+  --jitter SECONDS          Add a random 0–SECONDS delay to each dispatch (PR_WATCH_REVIEW_JITTER; default: 0)
   --limit NUMBER            Maximum PRs per poll (PR_WATCH_LIMIT; default: 30)
   --watch                   Poll repeatedly (PR_WATCH_WATCH=1)
   --interval SECONDS        Poll interval when watching (PR_WATCH_INTERVAL; default: 300)
@@ -37,6 +39,8 @@ hook=${PR_WATCH_HOOK:-}
 provider=${PR_WATCH_PROVIDER:-codex}
 target=${PR_WATCH_TARGET:-}
 state_dir=${PR_WATCH_STATE_DIR:-$PWD/.pr-watch}
+review_timeout=${PR_WATCH_REVIEW_TIMEOUT:-0}
+review_jitter=${PR_WATCH_REVIEW_JITTER:-0}
 limit=${PR_WATCH_LIMIT:-30}
 watch=${PR_WATCH_WATCH:-0}
 interval=${PR_WATCH_INTERVAL:-300}
@@ -51,6 +55,8 @@ while (($#)); do
     --provider) provider=${2:?missing value for --provider}; shift 2 ;;
     --target) target=${2:?missing value for --target}; shift 2 ;;
     --state-dir) state_dir=${2:?missing value for --state-dir}; shift 2 ;;
+    --timeout) review_timeout=${2:?missing value for --timeout}; shift 2 ;;
+    --jitter) review_jitter=${2:?missing value for --jitter}; shift 2 ;;
     --limit) limit=${2:?missing value for --limit}; shift 2 ;;
     --watch) watch=1; shift ;;
     --interval) interval=${2:?missing value for --interval}; shift 2 ;;
@@ -81,6 +87,11 @@ if [[ ! $limit =~ ^[1-9][0-9]*$ || ! $interval =~ ^[1-9][0-9]*$ ]]; then
   printf '--limit and --interval must be positive integers.\n' >&2
   exit 2
 fi
+
+if [[ ! $review_timeout =~ ^[0-9]+$ || ! $review_jitter =~ ^[0-9]+$ ]]; then
+  printf '--timeout and --jitter must be non-negative integers.\n' >&2
+  exit 2
+fi
 if [[ -n $hook && ! -x $hook ]]; then
   printf 'Notification hook is not executable: %s\n' "$hook" >&2
   exit 2
@@ -98,6 +109,17 @@ dispatch_key() {
 
 already_dispatched() {
   grep -Fqx -- "$(dispatch_key "$1" "$2")" "$state_file"
+}
+
+wait_before_dispatch() {
+  local delay=$review_timeout
+  if ((review_jitter > 0)); then
+    delay=$((delay + RANDOM % (review_jitter + 1)))
+  fi
+  if ((delay > 0)); then
+    printf 'Waiting %s seconds before dispatching a PR review.\n' "$delay" >&2
+    sleep "$delay"
+  fi
 }
 
 dispatch_once() {
@@ -129,7 +151,9 @@ dispatch_once() {
     if [[ -n $hook ]]; then
       dispatch_args+=(--hook "$hook")
     fi
+    wait_before_dispatch
     "${GC_CITY:-$PWD}/scripts/dispatch-review.sh" "${dispatch_args[@]}"
+
     dispatch_key "$pr_url" "$head_ref_oid" >> "$state_file"
   done <<< "$pr_urls"
 }

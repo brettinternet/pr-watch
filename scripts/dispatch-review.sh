@@ -14,6 +14,9 @@ Options:
   --provider NAME          claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT           Override the selected provider's reviewer agent (PR_WATCH_TARGET)
   -h, --help               Show this help
+
+When --hook is omitted, setting both PUSHOVER_TOKEN and PUSHOVER_USER_KEY uses
+the bundled Pushover hook for the completed-review notification.
 EOF
 }
 
@@ -46,6 +49,14 @@ case $provider in
 esac
 if [[ -z $target ]]; then
   target="reviewer-$provider"
+fi
+
+if [[ -z $hook && (-n ${PUSHOVER_TOKEN:-} || -n ${PUSHOVER_USER_KEY:-}) ]]; then
+  if [[ -z ${PUSHOVER_TOKEN:-} || -z ${PUSHOVER_USER_KEY:-} ]]; then
+    printf 'Set both PUSHOVER_TOKEN and PUSHOVER_USER_KEY to enable Pushover notifications.\n' >&2
+    exit 2
+  fi
+  hook="${GC_CITY:-$PWD}/scripts/pushover-hook.sh"
 fi
 
 if [[ -n $hook && ! -x $hook ]]; then

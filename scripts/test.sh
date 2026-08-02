@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+unset PUSHOVER_TOKEN PUSHOVER_USER_KEY
+
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'trash "$tmp"' EXIT
@@ -39,6 +41,20 @@ set -euo pipefail
 printf '%s\n' "$*" >>"$GC_LOG"
 EOF
 chmod +x "$tmp/bin/gc"
+
+cat >"$tmp/bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$1" >>"$SLEEP_LOG"
+EOF
+chmod +x "$tmp/bin/sleep"
+
+cat >"$tmp/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$CURL_LOG"
+EOF
+chmod +x "$tmp/bin/curl"
 
 cat >"$tmp/hook" <<'EOF'
 #!/usr/bin/env bash
@@ -100,6 +116,43 @@ GC_LOG="$gc_log" \
   --repo acme/widgets \
   --state-dir "$tmp/no-hook"
 test "$(wc -l <"$gc_log")" -eq 7
+
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$root" \
+GC_LOG="$gc_log" \
+SLEEP_LOG="$tmp/sleep.log" \
+"$root/scripts/watch-prs.sh" \
+  --repo acme/widgets \
+  --state-dir "$tmp/delayed" \
+  --timeout 2 \
+  --jitter 3
+while IFS= read -r delay; do
+  case $delay in
+    2|3|4|5) ;;
+    *) printf 'Unexpected review delay: %s\n' "$delay" >&2; exit 1 ;;
+  esac
+done <"$tmp/sleep.log"
+
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$root" \
+GC_LOG="$gc_log" \
+CURL_LOG="$tmp/curl.log" \
+PUSHOVER_TOKEN=token \
+PUSHOVER_USER_KEY=user \
+"$root/scripts/dispatch-review.sh" \
+  --pr https://github.com/acme/widgets/pull/4
+grep -Fq -- "notification_hook=$root/scripts/pushover-hook.sh" "$gc_log"
+test ! -e "$tmp/curl.log"
+
+PATH="$tmp/bin:$PATH" \
+CURL_LOG="$tmp/curl.log" \
+PUSHOVER_TOKEN=token \
+PUSHOVER_USER_KEY=user \
+PR_WATCH_EVENT=reviewed \
+PR_WATCH_PR_URL=https://github.com/acme/widgets/pull/4 \
+"$root/scripts/pushover-hook.sh"
+grep -Fq -- 'token=token' "$tmp/curl.log"
+grep -Fq -- 'user=user' "$tmp/curl.log"
 
 if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/dispatch-review.sh" --pr https://github.com/acme/widgets/pull/3 --provider unsupported; then
   printf 'Dispatcher accepted an unsupported provider.\n' >&2
