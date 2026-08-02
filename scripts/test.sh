@@ -93,6 +93,14 @@ GC_LOG="$gc_log" \
   --provider omp
 grep -Fq -- 'reviewer-omp pr-review' "$gc_log"
 
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$root" \
+GC_LOG="$gc_log" \
+"$root/scripts/watch-prs.sh" \
+  --repo acme/widgets \
+  --state-dir "$tmp/no-hook"
+test "$(wc -l <"$gc_log")" -eq 7
+
 if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/dispatch-review.sh" --pr https://github.com/acme/widgets/pull/3 --provider unsupported; then
   printf 'Dispatcher accepted an unsupported provider.\n' >&2
   exit 1

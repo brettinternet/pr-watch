@@ -111,6 +111,7 @@ dispatch_once() {
   fi
 
   local pr_url head_ref_oid pr_urls
+  local -a dispatch_args
   pr_urls=$(gh "${search_args[@]}")
   while IFS= read -r pr_url; do
     [[ -z $pr_url ]] && continue
@@ -119,12 +120,16 @@ dispatch_once() {
       continue
     fi
 
-    "${GC_CITY:-$PWD}/scripts/dispatch-review.sh" \
-      --pr "$pr_url" \
-      --instructions "$instructions" \
-      --hook "$hook" \
-      --provider "$provider" \
+    dispatch_args=(
+      --pr "$pr_url"
+      --instructions "$instructions"
+      --provider "$provider"
       --target "$target"
+    )
+    if [[ -n $hook ]]; then
+      dispatch_args+=(--hook "$hook")
+    fi
+    "${GC_CITY:-$PWD}/scripts/dispatch-review.sh" "${dispatch_args[@]}"
     dispatch_key "$pr_url" "$head_ref_oid" >> "$state_file"
   done <<< "$pr_urls"
 }
