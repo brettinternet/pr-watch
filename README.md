@@ -25,7 +25,7 @@ Add review-specific criteria with `--instructions` or `PR_WATCH_INSTRUCTIONS`.
 
 ## Review timing
 
-`PR_WATCH_REVIEW_TIMEOUT` is the base number of seconds to wait after discovery and before dispatching each new review. `PR_WATCH_REVIEW_JITTER` adds a uniformly chosen integer from `0` through its value. Both default to `0`.
+`PR_WATCH_REVIEW_TIMEOUT` is the base number of seconds to wait after discovery and before dispatching each new review. `PR_WATCH_REVIEW_JITTER` adds a uniformly chosen integer from `0` through its value. Both default to `0`; timeout accepts values through `2147483647`, and jitter accepts values through `32767`.
 
 ```sh
 task watch -- --repo OWNER/REPOSITORY --timeout 60 --jitter 30

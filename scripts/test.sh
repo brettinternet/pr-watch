@@ -2,6 +2,21 @@
 set -euo pipefail
 
 unset PUSHOVER_TOKEN PUSHOVER_USER_KEY
+unset \
+  PR_WATCH_REPOSITORY \
+  PR_WATCH_ORGANIZATION \
+  PR_WATCH_USER \
+  PR_WATCH_INSTRUCTIONS \
+  PR_WATCH_HOOK \
+  PR_WATCH_PROVIDER \
+  PR_WATCH_TARGET \
+  PR_WATCH_STATE_DIR \
+  PR_WATCH_LIMIT \
+  PR_WATCH_WATCH \
+  PR_WATCH_INTERVAL \
+  PR_WATCH_REVIEW_TIMEOUT \
+  PR_WATCH_REVIEW_JITTER \
+  PR_WATCH_PR_URL
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -167,6 +182,11 @@ fi
 
 if PATH="$tmp/bin:$PATH" GC_CITY="$root" FAKE_SEARCH_FAILURE=1 "$root/scripts/watch-prs.sh" --repo acme/widgets --state-dir "$tmp/failed-search"; then
   printf 'Watcher accepted a failed GitHub search.\n' >&2
+  exit 1
+fi
+
+if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/watch-prs.sh" --repo acme/widgets --timeout 9223372036854775808; then
+  printf 'Watcher accepted an overflowing timeout.\n' >&2
   exit 1
 fi
 

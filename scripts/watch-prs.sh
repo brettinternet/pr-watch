@@ -20,8 +20,8 @@ Options:
   --provider NAME           claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT            Override the selected provider's reviewer agent (PR_WATCH_TARGET)
   --state-dir PATH          Local dispatch state (PR_WATCH_STATE_DIR; default: .pr-watch)
-  --timeout SECONDS         Wait before each new review dispatch (PR_WATCH_REVIEW_TIMEOUT; default: 0)
-  --jitter SECONDS          Add a random 0–SECONDS delay to each dispatch (PR_WATCH_REVIEW_JITTER; default: 0)
+  --timeout SECONDS         Wait before each new review dispatch, 0–2147483647 (PR_WATCH_REVIEW_TIMEOUT; default: 0)
+  --jitter SECONDS          Add a random 0–SECONDS delay, 0–32767 (PR_WATCH_REVIEW_JITTER; default: 0)
   --limit NUMBER            Maximum PRs per poll (PR_WATCH_LIMIT; default: 30)
   --watch                   Poll repeatedly (PR_WATCH_WATCH=1)
   --interval SECONDS        Poll interval when watching (PR_WATCH_INTERVAL; default: 300)
@@ -93,6 +93,26 @@ if [[ ! $review_timeout =~ ^[0-9]+$ || ! $review_jitter =~ ^[0-9]+$ ]]; then
   exit 2
 fi
 
+normalize_seconds() {
+  local value=$1
+  while [[ ${#value} -gt 1 && ${value:0:1} == 0 ]]; do
+    value=${value#0}
+  done
+  printf '%s\n' "$value"
+}
+
+review_timeout=$(normalize_seconds "$review_timeout")
+review_jitter=$(normalize_seconds "$review_jitter")
+if [[ ${#review_timeout} -gt 10 ]] ||
+  [[ ${#review_timeout} -eq 10 && $review_timeout > 2147483647 ]]; then
+  printf '%s\n' '--timeout must not exceed 2147483647 seconds.' >&2
+  exit 2
+fi
+if [[ ${#review_jitter} -gt 5 ]] ||
+  [[ ${#review_jitter} -eq 5 && $review_jitter > 32767 ]]; then
+  printf '%s\n' '--jitter must not exceed 32767 seconds.' >&2
+  exit 2
+fi
 review_timeout=$((10#$review_timeout))
 review_jitter=$((10#$review_jitter))
 if [[ -n $hook && ! -x $hook ]]; then
@@ -114,10 +134,23 @@ already_dispatched() {
   grep -Fqx -- "$(dispatch_key "$1" "$2")" "$state_file"
 }
 
+
+random_jitter() {
+  local range=$((review_jitter + 1))
+  local limit=$((32768 / range * range))
+  local sample
+  while :; do
+    sample=$RANDOM
+    if ((sample < limit)); then
+      printf '%s\n' "$((sample % range))"
+      return
+    fi
+  done
+}
 wait_before_dispatch() {
   local delay=$review_timeout
   if ((review_jitter > 0)); then
-    delay=$((delay + RANDOM % (review_jitter + 1)))
+    delay=$((delay + $(random_jitter)))
   fi
   if ((delay > 0)); then
     printf 'Waiting %s seconds before dispatching a PR review.\n' "$delay" >&2
