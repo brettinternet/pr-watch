@@ -5,7 +5,7 @@
     "": {
       "name": "pr-watch",
       "devDependencies": {
-        "prettier": "^3.8.2",
+        "prettier": "3.9.6",
       },
     },
   },

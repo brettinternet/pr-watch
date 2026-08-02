@@ -139,7 +139,13 @@ class StatusTests(unittest.TestCase):
             path = Path(directory) / "events.jsonl"
             self.assertEqual(status_script.load_jsonl(path), [])
             path.write_text('{"event":"one"}\n{bad\n')
-            self.assertEqual(status_script.load_jsonl(path), [])
+            self.assertEqual(status_script.load_jsonl(path), [{"event": "one"}])
+            self.assertEqual(status_script.load_jsonl_report(path)[1], [2])
+            path.write_bytes(b'{"event":"one"}\n\xff\n{"event":"two"}\n')
+            self.assertEqual(
+                status_script.load_jsonl_report(path),
+                ([{"event": "one"}, {"event": "two"}], [2], ""),
+            )
             path.write_text('{"event":"one"}\n\n{"event":"two"}\n')
             self.assertEqual(
                 status_script.load_jsonl(path),
@@ -378,6 +384,31 @@ class OwnedPRWatcherTests(unittest.TestCase):
         self.assertIn("pr-babysit", command)
         self.assertIn("reviewer=octocat", command)
         self.assertIn("babysitter-codex", command)
+
+    def test_babysit_dispatcher_rejects_non_string_work_ids(self) -> None:
+        fake = subprocess.CompletedProcess(
+            ["gc"],
+            0,
+            '{"ok":true,"success":true,"bead_id":123}\n',
+        )
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch("dispatch_babysit.subprocess.run", return_value=fake),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(
+                dispatch_babysit.main(
+                    [
+                        "--pr",
+                        "https://github.com/acme/widgets/pull/1",
+                        "--state-dir",
+                        directory,
+                    ]
+                ),
+                1,
+            )
+            self.assertFalse((Path(directory) / "dispatches.jsonl").exists())
 
 
 if __name__ == "__main__":

@@ -39,6 +39,13 @@ if [[ -z $event || -z $pr_url ]]; then
   printf 'Both --event and --pr are required.\n' >&2
   exit 2
 fi
+case $event in
+  dispatched|reviewed|babysit-ready|babysit-blocked) ;;
+  *)
+    printf 'Unsupported lifecycle event: %s\n' "$event" >&2
+    exit 2
+    ;;
+esac
 
 mkdir -p "$state_dir"
 if [[ $event == reviewed || $event == babysit-ready || $event == babysit-blocked ]]; then

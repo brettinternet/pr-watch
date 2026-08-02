@@ -8,8 +8,11 @@ if ! sh -c 'command -v gc >/dev/null && command -v gh >/dev/null && command -v j
   mise install
 fi
 
-if [[ -f .gc/site.toml && -f .beads/metadata.json ]]; then
-  exit 0
+if [[ ! -f .gc/site.toml || ! -f .beads/metadata.json ]]; then
+  gc init --file city.toml --preserve-existing --no-start .
 fi
 
-gc init --file city.toml --preserve-existing --no-start .
+# This city supports one store topology: the supervisor-managed Dolt endpoint.
+# Reconcile drift instead of trusting the presence of generated files.
+gc beads city use-managed
+gc beads health --quiet

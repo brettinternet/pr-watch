@@ -36,6 +36,14 @@ tasks:
     cmds:
       - gc lint .
       - gc config show >/dev/null
+      - gc beads health --quiet
+
+  city:recover:
+    desc: Reconcile the managed store and apply supported Gas City repairs
+    cmds:
+      - gc beads city use-managed
+      - gc beads health
+      - gc doctor --fix
 
   review:dispatch:
     desc: Dispatch one PR review (task review:dispatch -- --pr URL)

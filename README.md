@@ -225,6 +225,10 @@ task review:status -- --repo OWNER/REPOSITORY --json |
 # Gas City runner sessions
 task review:status -- --repo OWNER/REPOSITORY --json |
   jq '.gas_city.sessions'
+
+# Corrupt evidence or inconsistent probes
+task review:status -- --repo OWNER/REPOSITORY --json |
+  jq '.observability.defects'
 ```
 
 Use `--stale-after SECONDS` to change the heartbeat age considered stale; the default is `900` seconds. The equivalent environment variable is `PR_WATCH_HEARTBEAT_STALE_AFTER`.
@@ -278,7 +282,12 @@ Merge readiness is deliberately separate from review execution:
 | `blocked`       | `draft`, `conflicts`, `behind`, `merge_blocked`, `checks_failed` |
 | `unknown`       | `mergeability_unknown`, `probe_failed`                           |
 
-The top-level `github`, `review_request_watcher`, and `gas_city` objects report probe health independently. A Gas City failure therefore does not hide current GitHub review availability, and an invalid or old heartbeat is reported as stale instead of being treated as a successful poll.
+The top-level `github`, `review_request_watcher`, `local_state`, and `gas_city`
+objects report probe health independently. `observability.defects` makes corrupt
+local evidence and disagreement between Gas City status probes explicit. A Gas
+City failure therefore does not hide current GitHub review availability, valid
+JSONL records survive malformed neighbors, and an invalid or old heartbeat is
+reported as stale instead of being treated as a successful poll.
 
 ## Notifications
 
@@ -424,24 +433,25 @@ When all three scope variables are unset, both watchers search all accessible re
 
 Run `task` to list commands.
 
-| Command                              | Purpose                                         |
-| ------------------------------------ | ----------------------------------------------- |
-| `task init`                          | Install tools, hooks, and local Gas City state. |
-| `task city:init`                     | Initialize missing Gas City and Beads state.    |
-| `task city:start` / `task city:stop` | Start or stop the local Gas City workspace.     |
-| `task city:check`                    | Validate the Gas City pack and resolved config. |
-| `task review:dispatch -- --pr URL`   | Dispatch one requested-review workflow.         |
-| `task review:once -- [OPTIONS]`      | Poll once for requested reviews.                |
-| `task review:watch`                  | Trigger recurring requested-review discovery.   |
-| `task review:status -- [SCOPE]`      | Join review-request, GitHub, and runner status. |
-| `task babysit:dispatch -- --pr URL`  | Dispatch one owned-PR babysitter directly.      |
-| `task babysit:once -- [OPTIONS]`     | Poll once for owned PRs.                        |
-| `task babysit:watch`                 | Trigger recurring owned-PR discovery.           |
-| `task notify -- [OPTIONS]`           | Exercise the notification path directly.        |
-| `task state:clear`                   | Remove the repository's `.pr-watch` state.      |
-| `task check`                         | Validate Gas City configuration and formatting. |
-| `task test`                          | Run watcher and status integration tests.       |
-| `task format` / `task format:check`  | Write or verify repository formatting.          |
+| Command                              | Purpose                                          |
+| ------------------------------------ | ------------------------------------------------ |
+| `task init`                          | Install tools, hooks, and local Gas City state.  |
+| `task city:init`                     | Initialize missing Gas City and Beads state.     |
+| `task city:start` / `task city:stop` | Start or stop the local Gas City workspace.      |
+| `task city:check`                    | Validate the Gas City pack and resolved config.  |
+| `task city:recover`                  | Reconcile the managed store and safe GC repairs. |
+| `task review:dispatch -- --pr URL`   | Dispatch one requested-review workflow.          |
+| `task review:once -- [OPTIONS]`      | Poll once for requested reviews.                 |
+| `task review:watch`                  | Trigger recurring requested-review discovery.    |
+| `task review:status -- [SCOPE]`      | Join review-request, GitHub, and runner status.  |
+| `task babysit:dispatch -- --pr URL`  | Dispatch one owned-PR babysitter directly.       |
+| `task babysit:once -- [OPTIONS]`     | Poll once for owned PRs.                         |
+| `task babysit:watch`                 | Trigger recurring owned-PR discovery.            |
+| `task notify -- [OPTIONS]`           | Exercise the notification path directly.         |
+| `task state:clear`                   | Remove the repository's `.pr-watch` state.       |
+| `task check`                         | Validate Gas City configuration and formatting.  |
+| `task test`                          | Run watcher and status integration tests.        |
+| `task format` / `task format:check`  | Write or verify repository formatting.           |
 
 For complete script-level options:
 
@@ -485,6 +495,37 @@ gc doctor
 ```
 
 GitHub-derived PR status remains available when these probes fail.
+
+### Recover Gas City state or a retained babysitter
+
+Use the supported recovery path for endpoint drift, provider health failures,
+and retained Gas City locks:
+
+```sh
+task city:recover
+```
+
+Do not delete lock files or clear `.pr-watch` as a repair. A live watcher lock
+means another poll owns that state directory; stale watcher locks recover on the
+next poll. If a babysitter preserved a dirty isolated checkout, locate its
+workflow in `dispatches.jsonl`, inspect the session with `gc session list` and
+`gc session logs SESSION_ID`, then resume it with `gc session attach SESSION_ID`.
+The retained checkout is evidence and must not be discarded implicitly.
+
+## Hardening decisions
+
+- The complete project toolchain and both imported Gas City packs are pinned.
+- Bootstrap always reconciles the one supported supervisor-managed Dolt store;
+  no per-city API endpoint is configured.
+- The imported `beads-health` and `dolt-health` orders already run every 30
+  seconds. GitHub discovery stays at five minutes because it is business work,
+  not a health probe.
+- Lifecycle JSON is produced by scripts from validated events and probed data.
+  Agent prose is never parsed as machine state.
+- Malformed dispatch output remains retryable, and malformed local JSONL lines
+  are reported through `local_state.errors` without hiding valid evidence.
+- Session retirement uses Gas City's normal asleep/suspend/prune lifecycle; the
+  repository does not kill tmux sessions or manipulate session records.
 
 ### A reviewed PR still looks dispatched
 

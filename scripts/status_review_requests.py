@@ -80,21 +80,28 @@ def parse_json(text: str) -> tuple[bool, Any]:
     return True, value
 
 
-def load_jsonl(path: Path) -> list[Any]:
+def load_jsonl_report(path: Path) -> tuple[list[Any], list[int], str]:
     try:
-        text = path.read_text()
-    except OSError:
-        return []
-    if not text:
-        return []
+        lines = path.read_bytes().splitlines()
+    except FileNotFoundError:
+        return [], [], ""
+    except OSError as error:
+        return [], [], str(error)
+    if not lines:
+        return [], [], ""
     values: list[Any] = []
-    try:
-        for line in text.splitlines():
-            if line.strip():
-                values.append(json.loads(line))
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return []
-    return values
+    malformed_lines: list[int] = []
+    for line_number, raw_line in enumerate(lines, start=1):
+        if raw_line.strip():
+            try:
+                values.append(json.loads(raw_line.decode("utf-8")))
+            except (TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError):
+                malformed_lines.append(line_number)
+    return values, malformed_lines, ""
+
+
+def load_jsonl(path: Path) -> list[Any]:
+    return load_jsonl_report(path)[0]
 
 
 def utc_timestamp() -> str:
@@ -219,7 +226,9 @@ def main(argv: list[str]) -> int:
     requested_pr_urls = stdout.rstrip("\n").splitlines() if returncode == 0 else []
 
     heartbeat, heartbeat_status, heartbeat_stale = heartbeat_data(state_dir, stale_after)
-    dispatches = load_jsonl(state_dir / "dispatches.jsonl") if (state_dir / "dispatches.jsonl").is_file() else []
+    dispatches, malformed_dispatch_lines, dispatch_read_error = load_jsonl_report(
+        state_dir / "dispatches.jsonl"
+    )
     legacy_path = state_dir / "dispatched-prs"
     if legacy_path.is_file():
         try:
@@ -229,7 +238,7 @@ def main(argv: list[str]) -> int:
                     dispatches.append({"pr_url": fields[0], "head_oid": fields[1] if len(fields) > 1 else None, "policy_hash": fields[2] if len(fields) > 2 and fields[2] else "", "legacy": True})
         except OSError:
             pass
-    events = load_jsonl(state_dir / "events.jsonl") if (state_dir / "events.jsonl").is_file() else []
+    events, malformed_event_lines, event_read_error = load_jsonl_report(state_dir / "events.jsonl")
     local_pr_url_set: set[str] = set()
     for item in dispatches + events:
         if isinstance(item, dict):
@@ -330,13 +339,35 @@ def main(argv: list[str]) -> int:
         readiness_state, readiness_reason = readiness(details, detail_error)
         prs.append({**details, "url": pr_url, "review_requested": requested, "review_state": review_state, "readiness": {"state": readiness_state, "reason": readiness_reason}, "dispatch": dispatch, "probe": {"ok": not bool(detail_error), "error": detail_error}})
 
-    result = {"generated_at": utc_timestamp(), "scope": {"repo": repository, "org": organization, "user": user}, "pull_requests": prs, "github": {"ok": github_ok, "viewer": viewer_login, "error": github_error or ""}, "review_request_watcher": {"heartbeat": heartbeat, "status": heartbeat_status, "stale": heartbeat_stale, "search_error": search_error or ""}, "gas_city": {"ok": gc_ok, "status": gc_status, "error": gc_error or "", "sessions": {"ok": gc_sessions_ok, "data": gc_sessions, "error": gc_sessions_error or ""}}}
+    local_state_errors = []
+    for filename, malformed_lines, read_error in (
+        ("dispatches.jsonl", malformed_dispatch_lines, dispatch_read_error),
+        ("events.jsonl", malformed_event_lines, event_read_error),
+    ):
+        if malformed_lines or read_error:
+            local_state_errors.append(
+                {"file": filename, "malformed_lines": malformed_lines, "error": read_error}
+            )
+    observability_defects = []
+    if local_state_errors:
+        observability_defects.append(
+            {"code": "local_state_corrupt", "source": "local_state", "detail": local_state_errors}
+        )
+    if gc_ok != gc_sessions_ok:
+        observability_defects.append(
+            {
+                "code": "gas_city_probe_inconsistent",
+                "source": "gas_city",
+                "detail": {"status_ok": gc_ok, "sessions_ok": gc_sessions_ok},
+            }
+        )
+    result = {"generated_at": utc_timestamp(), "scope": {"repo": repository, "org": organization, "user": user}, "pull_requests": prs, "github": {"ok": github_ok, "viewer": viewer_login, "error": github_error or ""}, "review_request_watcher": {"heartbeat": heartbeat, "status": heartbeat_status, "stale": heartbeat_stale, "search_error": search_error or ""}, "local_state": {"ok": not local_state_errors, "path": str(state_dir), "errors": local_state_errors}, "gas_city": {"ok": gc_ok, "status": gc_status, "error": gc_error or "", "sessions": {"ok": gc_sessions_ok, "data": gc_sessions, "error": gc_sessions_error or ""}}, "observability": {"ok": not observability_defects, "defects": observability_defects}}
     if args.json_output:
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     else:
         for pr in prs:
             print(f"{pr.get('url', '')}\t{pr.get('review_state', '')}\t{pr.get('readiness', {}).get('state', '')}:{pr.get('readiness', {}).get('reason', '')}")
-        print(f"review-request-watcher\t{heartbeat_status}{' (stale)' if heartbeat_stale else ''}\tgas-city={'ok' if gc_ok else 'degraded'}")
+        print(f"review-request-watcher\t{heartbeat_status}{' (stale)' if heartbeat_stale else ''}\tgas-city={'ok' if gc_ok else 'degraded'}\tlocal-state={'ok' if not local_state_errors else 'degraded'}\tobservability={'ok' if not observability_defects else 'degraded'}")
     return 0
 
 

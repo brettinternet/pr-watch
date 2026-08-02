@@ -26,6 +26,25 @@ tmp=$(mktemp -d)
 trap 'trash "$tmp" 2>/dev/null || true' EXIT
 mkdir -p "$tmp/bin"
 
+# Fresh installs must resolve the same complete project toolchain.
+if rg -n '= "latest"' "$root/mise.toml"; then
+  printf 'mise.toml contains an unpinned tool.\n' >&2
+  exit 1
+fi
+for pin in \
+  'bun = "1.3.14"' \
+  '"github:gastownhall/gascity" = "1.4.0"' \
+  'gh = "2.97.0"' \
+  'jq = "1.8.2"' \
+  'lefthook = "2.1.10"' \
+  'python = "3.14.6"' \
+  'task = "3.52.0"' \
+  'uv = "0.12.1"' \
+  '"npm:pyright" = "1.1.411"'; do
+  grep -Fxq -- "$pin" "$root/mise.toml"
+done
+grep -Fq -- '"prettier": "3.9.6"' "$root/package.json"
+
 gc_log="$tmp/gc.log"
 hook_log="$tmp/hook.log"
 
@@ -173,6 +192,8 @@ PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" task --dir "$tmp/preflight"
 PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" task --dir "$tmp/preflight" city:start
 test "$(grep -Fc -- 'init --file city.toml --preserve-existing --no-start .' "$tmp/preflight-gc.log")" -eq 1
 test "$(grep -xc -- 'start' "$tmp/preflight-gc.log")" -eq 2
+test "$(grep -Fc -- 'beads city use-managed' "$tmp/preflight-gc.log")" -eq 3
+test "$(grep -Fc -- 'beads health --quiet' "$tmp/preflight-gc.log")" -eq 3
 
 # Preflight installs missing configured tools and uses them in the same process.
 mkdir -p "$tmp/tool-bootstrap/bin" "$tmp/tool-bootstrap/project/scripts"
@@ -211,6 +232,8 @@ GC_LOG="$tmp/tool-bootstrap/gc.log" \
   "$tmp/tool-bootstrap/project/scripts/preflight.sh"
 test "$(grep -xc -- 'install' "$tmp/tool-bootstrap/mise.log")" -eq 1
 test "$(grep -Fc -- 'init --file city.toml --preserve-existing --no-start .' "$tmp/tool-bootstrap/gc.log")" -eq 1
+test "$(grep -Fc -- 'beads city use-managed' "$tmp/tool-bootstrap/gc.log")" -eq 2
+test "$(grep -Fc -- 'beads health --quiet' "$tmp/tool-bootstrap/gc.log")" -eq 2
 
 # A live watcher lock blocks overlap; a stale lock is recovered automatically.
 mkdir -p "$tmp/active-lock"
@@ -484,6 +507,8 @@ test "$(jq -r '[.pull_requests[].url] | join(",")' "$tmp/status-order.json")" = 
 PATH="$tmp/status-bin:$PATH" GC_FAIL=1 "$root/scripts/status-review-requests.sh" --repo acme/widgets --state-dir "$tmp/status-state" --json >"$tmp/status-degraded.json"
 test "$(jq -r '.gas_city.ok' "$tmp/status-degraded.json")" = false
 test "$(jq -r '.gas_city.sessions.ok' "$tmp/status-degraded.json")" = true
+test "$(jq -r '.observability.ok' "$tmp/status-degraded.json")" = false
+test "$(jq -r '.observability.defects[0].code' "$tmp/status-degraded.json")" = gas_city_probe_inconsistent
 PATH="$tmp/status-bin:$PATH" STATUS_ONLY_PR2=1 "$root/scripts/status-review-requests.sh" --repo acme/widgets --state-dir "$tmp/status-state" --json >"$tmp/status-reviewed-history.json"
 test "$(jq -r '.pull_requests[] | select(.url | endswith("/1")) | .review_requested' "$tmp/status-reviewed-history.json")" = false
 test "$(jq -r '.pull_requests[] | select(.url | endswith("/1")) | .review_state' "$tmp/status-reviewed-history.json")" = reviewed
@@ -506,6 +531,18 @@ PATH="$tmp/status-bin:$PATH" "$root/scripts/status-review-requests.sh" --repo ac
 test "$(jq -r '.review_request_watcher.status' "$tmp/status-invalid-heartbeat.json")" = invalid
 test "$(jq -r '.review_request_watcher.stale' "$tmp/status-invalid-heartbeat.json")" = true
 
+# Corrupt local evidence is visible without hiding the valid records around it.
+printf '%s\n' \
+  '{"timestamp":"2026-08-02T00:00:00Z","event":"dispatched","pr_url":"https://github.com/acme/widgets/pull/3"}' \
+  '{malformed' \
+  '{"timestamp":"2026-08-02T00:00:01Z","event":"dispatched","pr_url":"https://github.com/acme/widgets/pull/9"}' >"$tmp/status-state/events.jsonl"
+PATH="$tmp/status-bin:$PATH" STATUS_ONLY_PR2=1 "$root/scripts/status-review-requests.sh" --repo acme/widgets --state-dir "$tmp/status-state" --json >"$tmp/status-corrupt-local.json"
+test "$(jq -r '.local_state.ok' "$tmp/status-corrupt-local.json")" = false
+test "$(jq -r '.local_state.errors[0].file' "$tmp/status-corrupt-local.json")" = events.jsonl
+test "$(jq -r '.local_state.errors[0].malformed_lines[0]' "$tmp/status-corrupt-local.json")" = 2
+test "$(jq -r '.observability.defects[0].code' "$tmp/status-corrupt-local.json")" = local_state_corrupt
+test "$(jq -r '[.pull_requests[].url] | join(",")' "$tmp/status-corrupt-local.json")" = 'https://github.com/acme/widgets/pull/2,https://github.com/acme/widgets/pull/1,https://github.com/acme/widgets/pull/3,https://github.com/acme/widgets/pull/9'
+
 cat >"$tmp/failing-hook" <<'EOF'
 #!/usr/bin/env bash
 exit 9
@@ -518,6 +555,34 @@ if PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/invalid-dispatch-gc.log" G
   exit 1
 fi
 test ! -e "$tmp/invalid-dispatch-state/dispatches.jsonl"
+
+# A malformed result fails without consuming the identity; the next poll
+# retries, succeeds, and the following poll deduplicates the accepted work.
+if PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/retry-review-gc.log" GC_EMPTY_ID=1 \
+  "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/retry-review-state"; then
+  printf 'Review watcher accepted malformed dispatch output.\n' >&2
+  exit 1
+fi
+PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/retry-review-gc.log" \
+  "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/retry-review-state"
+PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/retry-review-gc.log" \
+  "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/retry-review-state"
+test "$(grep -Fc -- 'sling --json' "$tmp/retry-review-gc.log")" -eq 3
+test "$(grep -Fc -- '"event":"failed"' "$tmp/retry-review-state/events.jsonl")" -eq 1
+test "$(grep -Fc -- '"event":"dispatched"' "$tmp/retry-review-state/events.jsonl")" -eq 2
+
+if PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/retry-babysit-gc.log" GC_EMPTY_ID=1 \
+  "$root/scripts/watch-owned-prs.sh" --repo acme/widgets --state-dir "$tmp/retry-babysit-state"; then
+  printf 'Babysit watcher accepted malformed dispatch output.\n' >&2
+  exit 1
+fi
+PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/retry-babysit-gc.log" \
+  "$root/scripts/watch-owned-prs.sh" --repo acme/widgets --state-dir "$tmp/retry-babysit-state"
+PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/retry-babysit-gc.log" \
+  "$root/scripts/watch-owned-prs.sh" --repo acme/widgets --state-dir "$tmp/retry-babysit-state"
+test "$(grep -Fc -- 'sling --json' "$tmp/retry-babysit-gc.log")" -eq 3
+test "$(grep -Fc -- '"event":"failed"' "$tmp/retry-babysit-state/events.jsonl")" -eq 1
+test "$(grep -Fc -- '"event":"dispatched"' "$tmp/retry-babysit-state/events.jsonl")" -eq 2
 PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/failure-watch-gc.log" "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/failure-watch-state" --hook "$tmp/failing-hook"
 PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/failure-watch-gc.log" "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/failure-watch-state" --hook "$tmp/failing-hook"
 test "$(wc -l <"$tmp/failure-watch-gc.log")" -eq 2
@@ -528,6 +593,10 @@ for reviewer_prompt in "$root"/agents/reviewer-*/prompt.template.md; do
 done
 PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/notify.sh" --event babysit-ready --pr https://github.com/acme/widgets/pull/5 --state-dir "$tmp/babysit-ready-state"
 grep -Fq -- '"event":"babysit-ready"' "$tmp/babysit-ready-state/events.jsonl"
+if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/notify.sh" --event agent-invented --pr https://github.com/acme/widgets/pull/5; then
+  printf 'Lifecycle reporter accepted an unsupported machine event.\n' >&2
+  exit 1
+fi
 
 if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/dispatch-review.sh" --pr https://github.com/acme/widgets/pull/3 --provider unsupported; then
   printf 'Dispatcher accepted an unsupported provider.\n' >&2

@@ -155,7 +155,12 @@ def main(argv: list[str]) -> int:
     except json.JSONDecodeError:
         result = None
     ids = ("bead_id", "molecule_id", "workflow_id")
-    if not isinstance(result, dict) or result.get("ok") is not True or result.get("success") is not True or not any(result.get(key) for key in ids):
+    if (
+        not isinstance(result, dict)
+        or result.get("ok") is not True
+        or result.get("success") is not True
+        or not any(isinstance(result.get(key), str) and result[key] for key in ids)
+    ):
         record["error"] = "Gas City returned an invalid dispatch result"
         record_failure(state_dir, record)
         print(f"Gas City returned an invalid dispatch result for {values['pr_url']}.", file=sys.stderr)
