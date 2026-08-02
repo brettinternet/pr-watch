@@ -102,6 +102,46 @@ task review -- --pr https://github.com/OWNER/REPOSITORY/pull/123
 
 Direct dispatch is useful for testing or reviewing a PR that is not currently returned by the review-request search.
 
+Add one-off review criteria or select another provider without changing the running watcher:
+
+```sh
+task review -- \
+  --pr https://github.com/OWNER/REPOSITORY/pull/123 \
+  --provider codex \
+  --instructions 'Focus on authorization boundaries and rollback safety.'
+```
+
+Direct dispatch uses the same `pr-review` formula and lifecycle recording as watcher dispatches. Repeating the command launches another review; it does not apply the watcher's deduplication check.
+
+### Guide a running review
+
+Review criteria are most reliable when supplied at dispatch time. To send best-effort, non-persistent guidance to a review already in progress, find its active session and nudge it:
+
+```sh
+gc session list --json
+gc session nudge SESSION_ID \
+  'Also examine tenant-isolation boundaries.' \
+  --delivery immediate
+```
+
+The review may finish before the nudge is processed. Nudges do not change the recorded review policy or dispatch identity.
+
+### Dispatch reviews from the Gas City dashboard
+
+Creating a plain bead in the dashboard does not make the PR watcher pick it up. The watcher discovers work from GitHub and does not scan arbitrary beads.
+
+The dashboard command palette can technically attach a manually created bead to the review formula and route it:
+
+```sh
+gc sling reviewer-codex BEAD_ID \
+  --on pr-review \
+  --var pr_url=https://github.com/OWNER/REPOSITORY/pull/123 \
+  --var review_instructions='Focus on concurrency hazards.' \
+  --var provider=codex
+```
+
+This bypasses `.pr-watch` dispatch and lifecycle recording, so watcher status and deduplication can be incomplete and the watcher may dispatch the PR again. Prefer `task review` for on-demand reviews. A dashboard integration should invoke that same direct-dispatch path rather than only creating a bead.
+
 ### Select a reviewer provider
 
 ```sh
