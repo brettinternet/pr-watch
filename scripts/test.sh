@@ -68,6 +68,12 @@ if [[ ${1:-} == event && ${2:-} == emit ]]; then
   exit 0
 fi
 printf '%s\n' "$*" >>"$GC_LOG"
+if [[ ${1:-} == init ]]; then
+  mkdir -p .gc .beads
+  touch .gc/site.toml
+  printf '%s\n' '{}' >.beads/metadata.json
+  exit 0
+fi
 if [[ ${1:-} == sling && ${2:-} == --json ]]; then
   if [[ ${GC_EMPTY_ID:-0} == 1 ]]; then
     printf '%s\n' '{"ok":true,"success":true,"bead_id":""}'
@@ -113,6 +119,82 @@ set -euo pipefail
 printf '%s|%s\n' "$PR_WATCH_EVENT" "$PR_WATCH_PR_URL" >>"$HOOK_LOG"
 EOF
 chmod +x "$tmp/hook"
+
+# Task preflight bootstraps a committed workspace once, then starts repeatedly.
+mkdir -p "$tmp/preflight/scripts"
+cp "$root/Taskfile.yaml" "$root/city.toml" "$root/pack.toml" "$tmp/preflight/"
+cp "$root/scripts/preflight.sh" "$tmp/preflight/scripts/"
+for tool in mise bun lefthook; do
+  cat >"$tmp/bin/$tool" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} == exec && ${2:-} == -- ]]; then
+  shift 2
+  exec "$@"
+fi
+EOF
+  chmod +x "$tmp/bin/$tool"
+done
+PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" task --dir "$tmp/preflight" init
+PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" task --dir "$tmp/preflight" city:start
+PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" task --dir "$tmp/preflight" city:start
+test "$(grep -Fc -- 'init --file city.toml --preserve-existing --no-start .' "$tmp/preflight-gc.log")" -eq 1
+test "$(grep -xc -- 'start' "$tmp/preflight-gc.log")" -eq 2
+
+# Preflight installs missing configured tools and uses them in the same process.
+mkdir -p "$tmp/tool-bootstrap/bin" "$tmp/tool-bootstrap/project/scripts"
+cp "$root/city.toml" "$root/pack.toml" "$tmp/tool-bootstrap/project/"
+cp "$root/scripts/preflight.sh" "$tmp/tool-bootstrap/project/scripts/"
+cat >"$tmp/tool-bootstrap/bin/mise" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+tool_dir=$(cd "$(dirname "$0")" && pwd)
+if [[ ${1:-} == exec && ${2:-} == -- ]]; then
+  shift 2
+  exec "$@"
+fi
+printf '%s\n' "$*" >>"$MISE_LOG"
+cat >"$tool_dir/gc" <<'TOOL'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$GC_LOG"
+mkdir -p .gc .beads
+touch .gc/site.toml
+printf '%s\n' '{}' >.beads/metadata.json
+TOOL
+for tool in gh jq; do
+  printf '%s\n' '#!/bin/sh' 'exit 0' >"$tool_dir/$tool"
+done
+chmod +x "$tool_dir/gc" "$tool_dir/gh" "$tool_dir/jq"
+EOF
+chmod +x "$tmp/tool-bootstrap/bin/mise"
+PATH="$tmp/tool-bootstrap/bin:/usr/bin:/bin" \
+MISE_LOG="$tmp/tool-bootstrap/mise.log" \
+GC_LOG="$tmp/tool-bootstrap/gc.log" \
+  "$tmp/tool-bootstrap/project/scripts/preflight.sh"
+PATH="$tmp/tool-bootstrap/bin:/usr/bin:/bin" \
+MISE_LOG="$tmp/tool-bootstrap/mise.log" \
+GC_LOG="$tmp/tool-bootstrap/gc.log" \
+  "$tmp/tool-bootstrap/project/scripts/preflight.sh"
+test "$(grep -xc -- 'install' "$tmp/tool-bootstrap/mise.log")" -eq 1
+test "$(grep -Fc -- 'init --file city.toml --preserve-existing --no-start .' "$tmp/tool-bootstrap/gc.log")" -eq 1
+
+# A live watcher lock blocks overlap; a stale lock is recovered automatically.
+mkdir -p "$tmp/active-lock"
+ln -s "$$" "$tmp/active-lock/watch.lock"
+if PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/active-lock-gc.log" \
+  "$root/scripts/watch-prs.sh" --repo acme/widgets --state-dir "$tmp/active-lock"; then
+  printf 'Watcher ignored an active state-directory lock.\n' >&2
+  exit 1
+fi
+test "$(readlink "$tmp/active-lock/watch.lock")" = "$$"
+
+mkdir -p "$tmp/stale-lock"
+ln -s 999999 "$tmp/stale-lock/watch.lock"
+PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/stale-lock-gc.log" \
+  "$root/scripts/watch-prs.sh" --repo acme/widgets --state-dir "$tmp/stale-lock"
+test ! -L "$tmp/stale-lock/watch.lock"
+test "$(wc -l <"$tmp/stale-lock/dispatches.jsonl")" -eq 2
 
 PATH="$tmp/bin:$PATH" \
 GC_CITY="$root" \

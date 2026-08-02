@@ -2,6 +2,9 @@
 .gc/
 .beads/*
 !.beads/identity.toml
+.claude/skills/
+.codex/hooks.json
+.codex/skills/
 hooks/
 
 # Beads / Dolt files (added by bd init)

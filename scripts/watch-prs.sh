@@ -121,6 +121,39 @@ if [[ -n $hook && ! -x $hook ]]; then
 fi
 
 mkdir -p "$state_dir"
+watch_lock="$state_dir/watch.lock"
+watch_lock_owner=
+
+release_watch_lock() {
+  if [[ -n $watch_lock_owner && -L $watch_lock && $(readlink "$watch_lock" 2>/dev/null || true) == "$watch_lock_owner" ]]; then
+    unlink "$watch_lock" 2>/dev/null || true
+  fi
+}
+
+acquire_watch_lock() {
+  local owner
+  if ln -s "$$" "$watch_lock" 2>/dev/null; then
+    watch_lock_owner=$$
+    trap release_watch_lock EXIT
+    return
+  fi
+
+  owner=$(readlink "$watch_lock" 2>/dev/null || true)
+  if [[ $owner =~ ^[1-9][0-9]*$ ]] && kill -0 "$owner" 2>/dev/null; then
+    printf 'Another PR watcher is already using %s (PID %s).\n' "$state_dir" "$owner" >&2
+    exit 1
+  fi
+
+  unlink "$watch_lock" 2>/dev/null || true
+  if ! ln -s "$$" "$watch_lock" 2>/dev/null; then
+    printf 'Another PR watcher acquired %s while removing a stale lock.\n' "$state_dir" >&2
+    exit 1
+  fi
+  watch_lock_owner=$$
+  trap release_watch_lock EXIT
+}
+
+acquire_watch_lock
 state_file="$state_dir/dispatched-prs"
 touch "$state_file"
 heartbeat_file="$state_dir/heartbeat.json"

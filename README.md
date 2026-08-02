@@ -41,7 +41,7 @@ gh auth login
 task watch:once
 ```
 
-`task watch:once`, `task watch`, and `task review` start Gas City automatically. Use `task city:start` and `task city:stop` when you want to manage it explicitly.
+`task init` creates any missing local Gas City and Beads state. Once `task` is available, `task watch:once`, `task watch`, and `task review` run the same idempotent preflight: missing configured runtime tools are installed, Gas City and Beads are initialized when needed, and Gas City starts automatically. Committed city configuration and existing runtime state are preserved. Use `task city:start` and `task city:stop` when you want to manage the supervisor explicitly.
 
 ## Common workflows
 
@@ -60,6 +60,8 @@ task watch -- --org ORGANIZATION --interval 120
 ```
 
 This polls every two minutes. A failed poll is recorded and retried at the next interval rather than terminating the watcher.
+
+The watcher runs in the foreground and must remain running. Only one `task watch` or `task watch:once` process may use a state directory at a time; a second process exits instead of racing into duplicate dispatches.
 
 ### Watch repositories owned by a user
 
@@ -311,7 +313,8 @@ Run `task` to list commands.
 
 | Command                              | Purpose                                         |
 | ------------------------------------ | ----------------------------------------------- |
-| `task init`                          | Install tools, dependencies, and Git hooks.     |
+| `task init`                          | Install tools, hooks, and local Gas City state. |
+| `task city:init`                     | Initialize missing Gas City and Beads state.    |
 | `task city:start` / `task city:stop` | Start or stop the local Gas City workspace.     |
 | `task city:check`                    | Validate the Gas City pack and resolved config. |
 | `task review -- --pr URL`            | Dispatch one PR directly.                       |
