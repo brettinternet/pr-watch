@@ -692,7 +692,7 @@ test "$(grep -Fc -- '"event":"failed"' "$tmp/retry-babysit-state/events.jsonl")"
 test "$(grep -Fc -- '"event":"dispatched"' "$tmp/retry-babysit-state/events.jsonl")" -eq 2
 PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/failure-watch-gc.log" "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/failure-watch-state" --hook "$tmp/failing-hook"
 PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/failure-watch-gc.log" "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/failure-watch-state" --hook "$tmp/failing-hook"
-test "$(wc -l <"$tmp/failure-watch-gc.log")" -eq 2
+test "$(grep -Fc -- 'sling --json' "$tmp/failure-watch-gc.log")" -eq 2
 PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" "$root/scripts/notify.sh" --event reviewed --pr https://github.com/acme/widgets/pull/5 --state-dir "$tmp/reviewed-state"
 grep -Fq -- '"event":"reviewed"' "$tmp/reviewed-state/events.jsonl"
 for reviewer_prompt in "$root"/agents/reviewer-*/prompt.template.md; do

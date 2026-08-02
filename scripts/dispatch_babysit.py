@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from dispatch_review import append_jsonl, emit_event, fail, jq_alternative, json_compact, value_as_raw_text
+from instruction_policy import SHARED_VOICE_INSTRUCTIONS_FILE, compose_instructions
 
 
 DEFAULT_INSTRUCTIONS = "Keep CI green and address valid review feedback with minimal, tested fixes."
@@ -102,6 +103,10 @@ def main(argv: list[str]) -> int:
         values["instructions"] = path.read_text().rstrip("\n")
     elif not values["instructions"]:
         values["instructions"] = DEFAULT_INSTRUCTIONS
+    try:
+        values["instructions"] = compose_instructions(values["instructions"])
+    except OSError:
+        return fail(f"Shared voice instructions file is not readable: {SHARED_VOICE_INSTRUCTIONS_FILE}")
 
     reviewer = values["reviewer"]
     if reviewer.startswith("@"):

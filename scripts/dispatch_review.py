@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from instruction_policy import SHARED_VOICE_INSTRUCTIONS_FILE, compose_instructions
 from review_safety import (
     RATE_LIMIT_EXIT_CODE,
     SAFETY_EXIT_CODE,
@@ -235,6 +236,10 @@ def main(argv: list[str]) -> int:
             return fail(f"Instructions file is not readable: {instructions_file}")
     elif not instructions:
         instructions = DEFAULT_INSTRUCTIONS
+    try:
+        instructions = compose_instructions(instructions)
+    except OSError:
+        return fail(f"Shared voice instructions file is not readable: {SHARED_VOICE_INSTRUCTIONS_FILE}")
 
     pr_url = values["pr_url"]
     if not pr_url:
