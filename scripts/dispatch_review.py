@@ -41,6 +41,7 @@ Options:
   --hook PATH              Executable notification hook (PR_WATCH_HOOK)
   --provider NAME          claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT           Override the selected provider's reviewer agent (PR_WATCH_TARGET)
+  --post-mode MODE         auto or human_gate (PR_WATCH_REVIEW_POST_MODE; default: auto)
   --state-dir PATH         Local event state (default: .pr-watch/review-requests)
   --head-oid OID           Head revision for durable dispatch evidence
   --direct-reviewer LOGIN  Bind publication to a current direct user request
@@ -72,6 +73,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "hook": os.environ.get("PR_WATCH_HOOK", ""),
         "provider": env_or("PR_WATCH_PROVIDER", "codex"),
         "target": os.environ.get("PR_WATCH_TARGET", ""),
+        "post_mode": env_or("PR_WATCH_REVIEW_POST_MODE", "auto"),
         "state_dir": env_or(
             "PR_WATCH_STATE_DIR",
             os.path.join(os.environ.get("GC_CITY") or working_dir, ".pr-watch", "review-requests"),
@@ -90,6 +92,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "--hook": "hook",
         "--provider": "provider",
         "--target": "target",
+        "--post-mode": "post_mode",
         "--state-dir": "state_dir",
         "--head-oid": "head_oid",
         "--direct-reviewer": "direct_reviewer",
@@ -269,6 +272,9 @@ def main(argv: list[str]) -> int:
     if provider not in {"claude", "codex", "omp"}:
         return fail(f"Unsupported provider: {provider} (expected claude, codex, or omp).")
     target = values["target"] or f"reviewer-{provider}"
+    post_mode = values["post_mode"]
+    if post_mode not in {"auto", "human_gate"}:
+        return fail("Unsupported post mode: expected auto or human_gate.")
 
     state_dir_arg = values["state_dir"]
     state_dir = Path(state_dir_arg)
@@ -279,18 +285,15 @@ def main(argv: list[str]) -> int:
         return 1
 
     policy_hash = hashlib.sha256(
-        instructions.encode() + b"\0" + provider.encode() + b"\0" + target.encode()
+        instructions.encode()
+        + b"\0"
+        + provider.encode()
+        + b"\0"
+        + target.encode()
+        + b"\0"
+        + post_mode.encode()
     ).hexdigest()
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    try:
-        review_authorization = reserve_dispatch_and_issue_authorization(
-            pr_url, scope, direct_reviewer=values["direct_reviewer"]
-        )
-    except RateLimitError as exc:
-        return fail(str(exc), RATE_LIMIT_EXIT_CODE)
-    except SafetyError as exc:
-        return fail(str(exc), SAFETY_EXIT_CODE)
 
     head_oid = values["head_oid"]
     if not head_oid and shutil.which("gh"):
@@ -306,6 +309,21 @@ def main(argv: list[str]) -> int:
                 head_oid = head.stdout.rstrip("\n")
         except OSError:
             pass
+    if post_mode == "human_gate" and not head_oid:
+        return fail("Human-gated publication requires a PR head OID (--head-oid or a successful gh pr view).")
+
+    try:
+        review_authorization = reserve_dispatch_and_issue_authorization(
+            pr_url,
+            scope,
+            direct_reviewer=values["direct_reviewer"],
+            head_oid=head_oid,
+            post_mode=post_mode,
+        )
+    except RateLimitError as exc:
+        return fail(str(exc), RATE_LIMIT_EXIT_CODE)
+    except SafetyError as exc:
+        return fail(str(exc), SAFETY_EXIT_CODE)
 
     gc_command = [
         "gc",
@@ -328,6 +346,10 @@ def main(argv: list[str]) -> int:
         f"review_authorization={review_authorization}",
         "--var",
         f"direct_reviewer={values['direct_reviewer']}",
+        "--var",
+        f"head_oid={head_oid}",
+        "--var",
+        f"post_mode={post_mode}",
     ]
     try:
         dispatch = subprocess.run(

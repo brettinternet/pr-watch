@@ -56,6 +56,19 @@ class DispatchReviewTests(unittest.TestCase):
             self.assertEqual(values["instructions"], "")
             self.assertEqual(values["instructions_file"], "new.txt")
 
+    def test_post_mode_defaults_and_cli_overrides_environment(self) -> None:
+        with mock.patch.dict(
+            os.environ, {"PR_WATCH_REVIEW_POST_MODE": "human_gate"}, clear=True
+        ):
+            values, code = dispatch_review.parse_args([])
+            assert values is not None
+            self.assertEqual(code, 0)
+            self.assertEqual(values["post_mode"], "human_gate")
+            values, code = dispatch_review.parse_args(["--post-mode", "auto"])
+            assert values is not None
+            self.assertEqual(code, 0)
+            self.assertEqual(values["post_mode"], "auto")
+
     def test_main_rejects_conflicting_sources_and_partial_pushover(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()):
             with mock.patch.dict(
@@ -283,6 +296,21 @@ class WatcherTests(unittest.TestCase):
         assert configured is not None
         self.assertFalse(configured["required_checks"])
 
+    def test_review_post_mode_defaults_and_validates(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            automatic = watch_review_requests.parse_args(["--repo", "acme/widgets"])
+            gated = watch_review_requests.parse_args(
+                ["--repo", "acme/widgets", "--post-mode", "human_gate"]
+            )
+        assert automatic is not None and gated is not None
+        self.assertEqual(automatic["post_mode"], "auto")
+        self.assertEqual(gated["post_mode"], "human_gate")
+        with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stderr(
+            io.StringIO()
+        ), self.assertRaises(SystemExit) as error:
+            watch_review_requests.parse_args(["--repo", "acme/widgets", "--post-mode", "never"])
+        self.assertEqual(error.exception.code, 2)
+
     def test_required_checks_classify_github_results(self) -> None:
         config: dict[str, object] = {
             "repository": "acme/widgets",
@@ -292,6 +320,7 @@ class WatcherTests(unittest.TestCase):
             "instructions": "review",
             "provider": "codex",
             "target": "reviewer-codex",
+            "post_mode": "auto",
         }
         watcher = watch_review_requests.ReviewRequestWatcher(config)
         cases = [
@@ -348,6 +377,7 @@ class WatcherTests(unittest.TestCase):
     def test_parse_args_rejects_conflicts_and_invalid_values(self) -> None:
         environments = [
             {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_PROVIDER": "invalid"},
+            {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_REVIEW_POST_MODE": "invalid"},
             {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_LIMIT": "0"},
             {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_REQUIRED_CHECKS": "sometimes"},
             {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_ORGANIZATION": "acme"},
@@ -425,6 +455,7 @@ class WatcherTests(unittest.TestCase):
             "instructions": "review",
             "provider": "codex",
             "target": "reviewer-codex",
+            "post_mode": "auto",
             "timeout": 1,
             "jitter": 0,
         }

@@ -123,6 +123,54 @@ class ReviewSafetyTests(unittest.TestCase):
             with self.assertRaises(review_safety.SafetyError):
                 publish_review.parse_args(["--bad", "x", "--"])
 
+    def test_publish_rejects_request_changes_without_consuming_authorization(self) -> None:
+        for flag in ("--request-changes", "-r"):
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as city:
+                environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
+                token = review_safety.reserve_dispatch_and_issue_authorization(
+                    CANONICAL, "repository:acme/widgets", now=100, env=environment
+                )
+                with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                    publish_review.subprocess, "run"
+                ) as run:
+                    self.assertEqual(
+                        publish_review.main(
+                            ["--authorization", token, "--pr", PR, "--", flag, "--body", "no"]
+                        ),
+                        review_safety.SAFETY_EXIT_CODE,
+                    )
+                run.assert_not_called()
+                self.assertFalse(review_safety.read_authorization(token, env=environment)["consumed"])
+
+    def test_publish_allows_request_changes_text_as_a_body_value(self) -> None:
+        with tempfile.TemporaryDirectory() as city:
+            environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
+            token = review_safety.reserve_dispatch_and_issue_authorization(
+                CANONICAL, "repository:acme/widgets", now=100, env=environment
+            )
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                review_safety.time, "time", return_value=101
+            ), mock.patch.object(publish_review.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(
+                    publish_review.main(
+                        [
+                            "--authorization",
+                            token,
+                            "--pr",
+                            PR,
+                            "--",
+                            "--comment",
+                            "--body",
+                            "-r",
+                        ]
+                    ),
+                    0,
+                )
+            run.assert_called_once_with(
+                ["gh", "pr", "review", CANONICAL, "--comment", "--body", "-r"], check=False
+            )
+
     def test_authorization_binds_direct_reviewer(self) -> None:
         with tempfile.TemporaryDirectory() as city:
             environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")

@@ -10,6 +10,7 @@ import re
 import secrets
 import tempfile
 import time
+import hashlib
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Mapping
@@ -17,6 +18,7 @@ from typing import Any, Iterator, Mapping
 
 RATE_LIMIT_SECONDS = 3600
 AUTHORIZATION_TTL_SECONDS = 4 * 3600
+GATE_TTL_SECONDS = 0  # human-gate records deliberately do not use publication TTL
 RATE_LIMIT_EXIT_CODE = 75
 SAFETY_EXIT_CODE = 77
 PR_PATTERN = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)$")
@@ -199,12 +201,18 @@ def reserve_dispatch_and_issue_authorization(
     scope: str,
     *,
     direct_reviewer: str = "",
+    post_mode: str = "auto",
+    head_oid: str = "",
     now: float | None = None,
     env: Mapping[str, str] | None = None,
 ) -> str:
     canonical = canonicalize_pr_url(pr_url)
     if direct_reviewer and not OWNER_PATTERN.fullmatch(direct_reviewer):
         raise SafetyError("Direct reviewer must be a valid GitHub login")
+    if post_mode not in {"auto", "human_gate"}:
+        raise SafetyError("post_mode must be auto or human_gate")
+    if post_mode == "human_gate" and not head_oid.strip():
+        raise SafetyError("Human-gated authorization requires a PR head SHA")
     current = time.time() if now is None else now
     with safety_lock(env) as directory:
         if emergency_active(env):
@@ -235,9 +243,111 @@ def reserve_dispatch_and_issue_authorization(
             "issued_at": current,
             "expires_at": current + AUTHORIZATION_TTL_SECONDS,
             "consumed": False,
+            "post_mode": post_mode,
+            "head_oid": head_oid.strip(),
         }
+        if post_mode == "human_gate":
+            authorizations[token]["expires_at"] = None
         _atomic_write(auth_path, authorizations)
         return token
+
+
+def canonical_draft(action: str, body: str) -> tuple[str, str]:
+    """Return immutable, hashable review draft values."""
+    if action not in {"--approve", "--comment"}:
+        raise SafetyError("Review action must be --approve or --comment")
+    return action, body.rstrip("\n")
+
+
+def draft_digest(action: str, body: str) -> str:
+    action, body = canonical_draft(action, body)
+    payload = json.dumps({"action": action, "body": body}, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def read_authorization(token: str, *, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Read a gate record without changing it."""
+    path = control_dir(env) / "review-authorizations.json"
+    try:
+        authorizations = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        raise SafetyError("Invalid or unknown review authorization")
+    record = authorizations.get(token) if isinstance(authorizations, dict) else None
+    if not isinstance(record, dict) or record.get("consumed"):
+        raise SafetyError("Invalid or already-consumed review authorization")
+    return dict(record)
+
+
+def gate_record(token: str, *, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    record = read_authorization(token, env=env)
+    if record.get("post_mode") != "human_gate":
+        raise SafetyError("Review authorization is not a human gate")
+    return record
+
+
+def activate_gate_authorization(
+    token: str,
+    pr_url: str,
+    *,
+    head_oid: str,
+    action: str,
+    body: str,
+    thread_id: str,
+    now: float | None = None,
+    direct_reviewer: str = "",
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Verify a human reply and exchange the gate for a fresh auto token."""
+    canonical = canonicalize_pr_url(pr_url)
+    action, body = canonical_draft(action, body)
+    digest = draft_digest(action, body)
+    current = time.time() if now is None else now
+    with safety_lock(env) as directory:
+        if emergency_active(env):
+            raise SafetyError("Emergency stop is active")
+        path = directory / "review-authorizations.json"
+        try:
+            authorizations = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            raise SafetyError("Invalid or unknown review authorization")
+        record = authorizations.get(token) if isinstance(authorizations, dict) else None
+        if not isinstance(record, dict) or record.get("consumed"):
+            raise SafetyError("Invalid or already-consumed review authorization")
+        if record.get("post_mode") != "human_gate":
+            raise SafetyError("Review authorization is not a human gate")
+        if record.get("pr_url") != canonical or str(record.get("head_oid", "")) != head_oid:
+            raise SafetyError("Human gate is bound to a different PR head")
+        if str(record.get("direct_reviewer", "")) != direct_reviewer.lower():
+            raise SafetyError("Review authorization is bound to a different direct reviewer")
+        if str(record.get("body_digest", "")) != digest or str(record.get("thread_id", "")) != thread_id:
+            raise SafetyError("Approval does not match the authorized review draft")
+        scope = str(record.get("scope", ""))
+        values = publication_environment(env)
+        configured = [name for name in SCOPE_VARS if values.get(name, "").strip()]
+        if scope == "all":
+            if configured:
+                raise SafetyError("Global authorization conflicts with configured publication scope")
+        elif resolve_scope(canonical, env=values) != scope:
+            raise SafetyError("Review authorization no longer matches configured scope")
+        fresh = secrets.token_urlsafe(32)
+        authorizations[fresh] = {
+            "pr_url": canonical,
+            "scope": scope,
+            "direct_reviewer": direct_reviewer.lower(),
+            "issued_at": current,
+            "expires_at": current + AUTHORIZATION_TTL_SECONDS,
+            "consumed": False,
+            "post_mode": "auto",
+            "head_oid": head_oid,
+            "action": action,
+            "body": body,
+            "body_digest": digest,
+            "source_gate": token,
+        }
+        record["consumed"] = True
+        record["consumed_at"] = current
+        _atomic_write(path, authorizations)
+        return fresh
 
 
 def consume_authorization(

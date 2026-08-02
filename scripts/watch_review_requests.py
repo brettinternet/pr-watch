@@ -49,6 +49,7 @@ Options:
   --hook PATH               Executable notification hook (PR_WATCH_HOOK)
   --provider NAME           claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT            Override the selected provider's reviewer agent (PR_WATCH_TARGET)
+  --post-mode MODE          auto or human_gate (PR_WATCH_REVIEW_POST_MODE; default: auto)
   --state-dir PATH          Local dispatch state (PR_WATCH_STATE_DIR; default: .pr-watch/review-requests)
   --timeout SECONDS         Wait before each new review dispatch, 0–2147483647 (PR_WATCH_REVIEW_TIMEOUT; default: 0)
   --timeout-minutes MINUTES Wait before each new review dispatch in minutes (PR_WATCH_REVIEW_TIMEOUT_MINUTES)
@@ -82,6 +83,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "hook": env_default("PR_WATCH_HOOK"),
         "provider": env_default("PR_WATCH_PROVIDER", "codex"),
         "target": env_default("PR_WATCH_TARGET"),
+        "post_mode": env_default("PR_WATCH_REVIEW_POST_MODE", "auto"),
         "state_dir": env_default("PR_WATCH_STATE_DIR", os.path.join(env_default("GC_CITY", os.getcwd()), ".pr-watch", "review-requests")),
         "timeout_seconds": env_default("PR_WATCH_REVIEW_TIMEOUT"),
         "timeout_minutes": env_default("PR_WATCH_REVIEW_TIMEOUT_MINUTES"),
@@ -96,6 +98,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "--review-requested": "review_requested", "--search-query": "search_query",
         "--instructions": "instructions", "--instructions-file": "instructions_file",
         "--hook": "hook", "--provider": "provider", "--target": "target",
+        "--post-mode": "post_mode",
         "--state-dir": "state_dir", "--timeout": "timeout_seconds",
         "--timeout-minutes": "timeout_minutes", "--jitter": "jitter_seconds",
         "--jitter-minutes": "jitter_minutes", "--limit": "limit",
@@ -209,6 +212,9 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         raise SystemExit(2)
     if not config["target"]:
         config["target"] = f"reviewer-{provider}"
+    if config["post_mode"] not in {"auto", "human_gate"}:
+        print("Unsupported post mode: expected auto or human_gate.", file=sys.stderr)
+        raise SystemExit(2)
     required_checks = config["required_checks"]
     if not isinstance(required_checks, bool):
         normalized_required_checks = str(required_checks).lower()
@@ -270,7 +276,12 @@ class ReviewRequestWatcher(PollingWatcher):
             watcher_type="review-request",
             event_namespace="review",
             identity_file="dispatched-prs",
-            policy_values=(str(config["instructions"]), str(config["provider"]), str(config["target"])),
+            policy_values=(
+                str(config["instructions"]),
+                str(config["provider"]),
+                str(config["target"]),
+                str(config["post_mode"]),
+            ),
         )
         self.repository = str(config["repository"])
         self.organization = str(config["organization"])
@@ -437,6 +448,7 @@ class ReviewRequestWatcher(PollingWatcher):
             self.record_event("discovered", pr_url, head_oid)
             dispatch_args = ["--pr", pr_url, "--instructions", str(self.config["instructions"]),
                              "--provider", str(self.config["provider"]), "--target", str(self.config["target"]),
+                             "--post-mode", str(self.config["post_mode"]),
                              "--state-dir", str(self.state_dir), "--head-oid", head_oid]
             if self.config["hook"]:
                 dispatch_args += ["--hook", str(self.config["hook"])]
