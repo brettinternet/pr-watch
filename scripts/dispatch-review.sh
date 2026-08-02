@@ -10,6 +10,7 @@ Dispatches the Gas City `pr-review` formula to a reviewer agent.
 Options:
   --pr URL                 Pull-request URL (required; PR_WATCH_PR_URL)
   --instructions TEXT      Additional review instructions (PR_WATCH_INSTRUCTIONS)
+  --instructions-file PATH Read additional review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
   --hook PATH              Executable notification hook (PR_WATCH_HOOK)
   --provider NAME          claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT           Override the selected provider's reviewer agent (PR_WATCH_TARGET)
@@ -23,7 +24,8 @@ EOF
 }
 
 pr_url=${PR_WATCH_PR_URL:-}
-instructions=${PR_WATCH_INSTRUCTIONS:-Review for correctness, security, regressions, and missing tests.}
+instructions=${PR_WATCH_INSTRUCTIONS:-}
+instructions_file=${PR_WATCH_INSTRUCTIONS_FILE:-}
 hook=${PR_WATCH_HOOK:-}
 provider=${PR_WATCH_PROVIDER:-codex}
 target=${PR_WATCH_TARGET:-}
@@ -33,7 +35,8 @@ head_oid=${PR_WATCH_HEAD_OID:-}
 while (($#)); do
   case $1 in
     --pr) pr_url=${2:?missing value for --pr}; shift 2 ;;
-    --instructions) instructions=${2:?missing value for --instructions}; shift 2 ;;
+    --instructions) instructions=${2:?missing value for --instructions}; instructions_file=; shift 2 ;;
+    --instructions-file) instructions_file=${2:?missing value for --instructions-file}; instructions=; shift 2 ;;
     --hook) hook=${2:?missing value for --hook}; shift 2 ;;
     --provider) provider=${2:?missing value for --provider}; shift 2 ;;
     --target) target=${2:?missing value for --target}; shift 2 ;;
@@ -43,6 +46,20 @@ while (($#)); do
     *) printf 'Unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+if [[ -n $instructions && -n $instructions_file ]]; then
+  printf '%s\n' '--instructions and --instructions-file cannot be used together.' >&2
+  exit 2
+fi
+if [[ -n $instructions_file ]]; then
+  if [[ ! -f $instructions_file || ! -r $instructions_file ]]; then
+    printf 'Instructions file is not readable: %s\n' "$instructions_file" >&2
+    exit 2
+  fi
+  instructions=$(<"$instructions_file")
+elif [[ -z $instructions ]]; then
+  instructions='Review for correctness, security, regressions, and missing tests.'
+fi
 
 if [[ -z $pr_url ]]; then
   printf 'A pull-request URL is required (--pr or PR_WATCH_PR_URL).\n' >&2

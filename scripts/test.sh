@@ -7,6 +7,7 @@ unset \
   PR_WATCH_ORGANIZATION \
   PR_WATCH_USER \
   PR_WATCH_INSTRUCTIONS \
+  PR_WATCH_INSTRUCTIONS_FILE \
   PR_WATCH_HOOK \
   PR_WATCH_PROVIDER \
   PR_WATCH_TARGET \
@@ -14,8 +15,11 @@ unset \
   PR_WATCH_LIMIT \
   PR_WATCH_WATCH \
   PR_WATCH_INTERVAL \
+  PR_WATCH_INTERVAL_MINUTES \
   PR_WATCH_REVIEW_TIMEOUT \
   PR_WATCH_REVIEW_JITTER \
+  PR_WATCH_REVIEW_TIMEOUT_MINUTES \
+  PR_WATCH_REVIEW_JITTER_MINUTES \
   PR_WATCH_PR_URL
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -122,7 +126,7 @@ chmod +x "$tmp/hook"
 
 # Task preflight bootstraps a committed workspace once, then starts repeatedly.
 mkdir -p "$tmp/preflight/scripts"
-cp "$root/Taskfile.yaml" "$root/city.toml" "$root/pack.toml" "$tmp/preflight/"
+cp "$root/Taskfile.yaml" "$root/city.toml" "$root/pack.toml" "$root/lefthook.yaml" "$root/example.env" "$tmp/preflight/"
 cp "$root/scripts/preflight.sh" "$tmp/preflight/scripts/"
 for tool in mise bun lefthook; do
   cat >"$tmp/bin/$tool" <<'EOF'
@@ -237,6 +241,18 @@ grep -Fq -- '"bead_id":"bead-test"' "$tmp/state/dispatches.jsonl"
 grep -Fq -- '"event":"discovered"' "$tmp/state/events.jsonl"
 test "$(jq -r .status "$tmp/state/heartbeat.json")" = success
 
+cat >"$tmp/review-instructions.md" <<'EOF'
+Prioritize authorization changes and migration rollback safety.
+EOF
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$root" \
+GC_LOG="$gc_log" \
+PR_WATCH_INSTRUCTIONS_FILE="$tmp/review-instructions.md" \
+"$root/scripts/dispatch-review.sh" \
+  --pr https://github.com/acme/widgets/pull/3 \
+  --head-oid head-file
+grep -Fq -- 'review_instructions=Prioritize authorization changes and migration rollback safety.' "$gc_log"
+
 PATH="$tmp/bin:$PATH" \
 GC_CITY="$root" \
 GC_LOG="$gc_log" \
@@ -275,6 +291,25 @@ if grep -Fq -- $'https://github.com/acme/widgets/pull/1\thead-one-v1\t' "$tmp/de
   printf 'Watcher recorded the stale pre-delay head revision.\n' >&2
   exit 1
 fi
+
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$root" \
+GC_LOG="$gc_log" \
+SLEEP_LOG="$tmp/minute-sleep.log" \
+PR_WATCH_REVIEW_TIMEOUT=1 \
+PR_WATCH_REVIEW_JITTER=1 \
+PR_WATCH_REVIEW_TIMEOUT_MINUTES=2 \
+PR_WATCH_REVIEW_JITTER_MINUTES=3 \
+"$root/scripts/watch-prs.sh" \
+  --repo acme/widgets \
+  --state-dir "$tmp/minutes" \
+  --interval-minutes 5
+while IFS= read -r delay; do
+  if [[ ! $delay =~ ^[0-9]+$ ]] || ((delay < 120 || delay > 300)); then
+    printf 'Unexpected minute-based review delay: %s\n' "$delay" >&2
+    exit 1
+  fi
+done <"$tmp/minute-sleep.log"
 
 PATH="$tmp/bin:$PATH" \
 GC_CITY="$root" \

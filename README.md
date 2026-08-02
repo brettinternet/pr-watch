@@ -104,11 +104,13 @@ The criteria are included in the dispatch identity. Changing them causes the sam
 ```sh
 task watch -- \
   --repo OWNER/REPOSITORY \
-  --timeout 60 \
-  --jitter 30
+  --timeout-minutes 60 \
+  --jitter-minutes 30
 ```
 
-This waits 60–90 seconds before each new dispatch. After waiting, the watcher confirms the review is still requested and uses the latest head SHA before dispatching. Timeout defaults to `0` and supports values through `2147483647`; jitter defaults to `0` and supports values through `32767`.
+This waits 60–90 minutes before each new dispatch. After waiting, the watcher confirms the review is still requested and uses the latest head SHA before dispatching. Minute-based options are recommended for human-like pacing. The original `--timeout`, `--jitter`, and `--interval` options remain available in seconds.
+
+For continuous watching, use `--interval-minutes 5` to poll every five minutes. Minute-based values are integer minutes and take precedence over their second-based environment-variable counterparts unless a CLI option overrides them.
 
 ### Inspect review and runner status
 
@@ -218,6 +220,8 @@ The executable receives:
 
 A notification-hook failure after Gas City accepts a dispatch is logged but does not make the PR eligible for duplicate dispatch.
 
+The hook runs once when a dispatch is accepted with `PR_WATCH_EVENT=dispatched`, and again after the reviewer posts on GitHub with `PR_WATCH_EVENT=reviewed`. In both cases, `PR_WATCH_PR_URL` contains the pull-request URL.
+
 You can test a hook directly:
 
 ```sh
@@ -226,6 +230,18 @@ task notify -- \
   --pr https://github.com/OWNER/REPOSITORY/pull/123 \
   --hook /absolute/path/to/notify-review
 ```
+
+### Instructions from a file
+
+Pass review criteria from a file with `--instructions-file` or `PR_WATCH_INSTRUCTIONS_FILE`:
+
+```sh
+task watch:once -- \
+  --repo OWNER/REPOSITORY \
+  --instructions-file /absolute/path/to/review-instructions.md
+```
+
+The text file is read before dispatch and becomes part of the review policy. `--instructions` and `--instructions-file` are mutually exclusive.
 
 ### Pushover
 
@@ -284,28 +300,32 @@ Notification hooks are trusted local executables and receive the PR URL through 
 
 CLI flags override their matching environment variables.
 
-| Environment variable             | Purpose                                                            | Default                                               |
-| -------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------- |
-| `PR_WATCH_REPOSITORY`            | Scope one `OWNER/REPOSITORY`.                                      | —                                                     |
-| `PR_WATCH_ORGANIZATION`          | Scope repositories owned by an organization.                       | —                                                     |
-| `PR_WATCH_USER`                  | Scope repositories owned by a user.                                | —                                                     |
-| `PR_WATCH_INSTRUCTIONS`          | Additional review criteria.                                        | Correctness, security, regressions, and missing tests |
-| `PR_WATCH_PROVIDER`              | `codex`, `claude`, or `omp`.                                       | `codex`                                               |
-| `PR_WATCH_TARGET`                | Override the provider's `reviewer-PROVIDER` agent.                 | Provider reviewer                                     |
-| `PR_WATCH_REVIEW_TIMEOUT`        | Base delay before dispatch, in seconds.                            | `0`                                                   |
-| `PR_WATCH_REVIEW_JITTER`         | Additional random delay, in seconds.                               | `0`                                                   |
-| `PR_WATCH_INTERVAL`              | Continuous watcher poll interval, in seconds.                      | `300`                                                 |
-| `PR_WATCH_LIMIT`                 | Maximum matching PRs per poll.                                     | `30`                                                  |
-| `PR_WATCH_STATE_DIR`             | Dispatch, event, and heartbeat directory.                          | `.pr-watch` under the city/current directory          |
-| `PR_WATCH_HOOK`                  | Optional executable notification hook.                             | —                                                     |
-| `PR_WATCH_HEARTBEAT_STALE_AFTER` | Status heartbeat staleness threshold, in seconds.                  | `900`                                                 |
-| `PR_WATCH_WATCH`                 | Set to `1` to poll continuously when invoking the script directly. | `0`                                                   |
-| `PR_WATCH_PR_URL`                | PR URL for direct dispatch or notification commands.               | —                                                     |
-| `PR_WATCH_HEAD_OID`              | Known head SHA for direct dispatch/lifecycle recording.            | Queried from GitHub                                   |
-| `PR_WATCH_EVENT`                 | Lifecycle event accepted by `notify.sh`; exported to custom hooks. | —                                                     |
-| `PUSHOVER_TOKEN`                 | Pushover application token; requires `PUSHOVER_USER_KEY`.          | —                                                     |
-| `PUSHOVER_USER_KEY`              | Pushover destination; requires `PUSHOVER_TOKEN`.                   | —                                                     |
-| `GC_CITY`                        | Gas City workspace root used to resolve helpers and default state. | Current directory                                     |
+| Environment variable              | Purpose                                                            | Default                                               |
+| --------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------- |
+| `PR_WATCH_REPOSITORY`             | Scope one `OWNER/REPOSITORY`.                                      | —                                                     |
+| `PR_WATCH_ORGANIZATION`           | Scope repositories owned by an organization.                       | —                                                     |
+| `PR_WATCH_USER`                   | Scope repositories owned by a user.                                | —                                                     |
+| `PR_WATCH_INSTRUCTIONS`           | Additional review criteria.                                        | Correctness, security, regressions, and missing tests |
+| `PR_WATCH_INSTRUCTIONS_FILE`      | Read additional review criteria from a text file.                  | —                                                     |
+| `PR_WATCH_PROVIDER`               | `codex`, `claude`, or `omp`.                                       | `codex`                                               |
+| `PR_WATCH_TARGET`                 | Override the provider's `reviewer-PROVIDER` agent.                 | Provider reviewer                                     |
+| `PR_WATCH_REVIEW_TIMEOUT`         | Base delay before dispatch, in seconds.                            | `0`                                                   |
+| `PR_WATCH_REVIEW_JITTER`          | Additional random delay, in seconds.                               | `0`                                                   |
+| `PR_WATCH_INTERVAL`               | Continuous watcher poll interval, in seconds.                      | `300`                                                 |
+| `PR_WATCH_REVIEW_TIMEOUT_MINUTES` | Base delay before dispatch, in minutes.                            | `0`                                                   |
+| `PR_WATCH_REVIEW_JITTER_MINUTES`  | Additional random delay, in minutes.                               | `0`                                                   |
+| `PR_WATCH_INTERVAL_MINUTES`       | Continuous watcher poll interval, in minutes.                      | `5`                                                   |
+| `PR_WATCH_LIMIT`                  | Maximum matching PRs per poll.                                     | `30`                                                  |
+| `PR_WATCH_STATE_DIR`              | Dispatch, event, and heartbeat directory.                          | `.pr-watch` under the city/current directory          |
+| `PR_WATCH_HOOK`                   | Optional executable notification hook.                             | —                                                     |
+| `PR_WATCH_HEARTBEAT_STALE_AFTER`  | Status heartbeat staleness threshold, in seconds.                  | `900`                                                 |
+| `PR_WATCH_WATCH`                  | Set to `1` to poll continuously when invoking the script directly. | `0`                                                   |
+| `PR_WATCH_PR_URL`                 | PR URL for direct dispatch or notification commands.               | —                                                     |
+| `PR_WATCH_HEAD_OID`               | Known head SHA for direct dispatch/lifecycle recording.            | Queried from GitHub                                   |
+| `PR_WATCH_EVENT`                  | Lifecycle event accepted by `notify.sh`; exported to custom hooks. | —                                                     |
+| `PUSHOVER_TOKEN`                  | Pushover application token; requires `PUSHOVER_USER_KEY`.          | —                                                     |
+| `PUSHOVER_USER_KEY`               | Pushover destination; requires `PUSHOVER_TOKEN`.                   | —                                                     |
+| `GC_CITY`                         | Gas City workspace root used to resolve helpers and default state. | Current directory                                     |
 
 ## Task reference
 
