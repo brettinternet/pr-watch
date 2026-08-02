@@ -74,8 +74,12 @@ tasks:
     cmd: bunx prettier --check .
 
   check:
-    desc: Run configuration and formatting checks
-    deps: [city:check, format:check]
+    desc: Run configuration, formatting, and type checks
+    deps: [city:check, format:check, typecheck]
+
+  typecheck:
+    desc: Check Python types
+    cmd: pyright scripts/*.py
 
   test:
     desc: Run watcher integration tests

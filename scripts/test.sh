@@ -137,6 +137,10 @@ for tool in mise bun lefthook; do
   cat >"$tmp/bin/$tool" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ ${1:-} == which && ${2:-} == python ]]; then
+  command -v python
+  exit
+fi
 if [[ ${1:-} == exec && ${2:-} == -- ]]; then
   shift 2
   exec "$@"
@@ -431,6 +435,15 @@ test "$(jq -r '.pull_requests[0].readiness.reason' "$tmp/status.json")" = checks
 test "$(jq -r '.pull_requests[1].readiness.reason' "$tmp/status.json")" = draft
 test "$(jq -r '.pull_requests[0].dispatch.legacy' "$tmp/status.json")" = true
 test "$(jq -r '.gas_city.sessions.ok' "$tmp/status.json")" = true
+PATH="$tmp/status-bin:$PATH" PR_WATCH_HEARTBEAT_STALE_AFTER= PR_WATCH_LIMIT= STATUS_SEARCH_LOG="$tmp/status-empty-defaults-search.log" "$root/scripts/status.sh" --repo acme/widgets --state-dir "$tmp/status-state" --json >"$tmp/status-empty-defaults.json"
+grep -Fq -- '--limit 30' "$tmp/status-empty-defaults-search.log"
+test "$(jq -r '.watcher.status' "$tmp/status-empty-defaults.json")" = success
+mkdir -p "$tmp/status-order-state"
+printf '%s\n' \
+  '{"event":"dispatched","pr_url":"https://github.com/acme/widgets/pull/9"}' \
+  '{"event":"dispatched","pr_url":"https://github.com/acme/widgets/pull/3"}' >"$tmp/status-order-state/events.jsonl"
+PATH="$tmp/status-bin:$PATH" STATUS_ONLY_PR2=1 "$root/scripts/status.sh" --repo acme/widgets --state-dir "$tmp/status-order-state" --json >"$tmp/status-order.json"
+test "$(jq -r '[.pull_requests[].url] | join(",")' "$tmp/status-order.json")" = 'https://github.com/acme/widgets/pull/2,https://github.com/acme/widgets/pull/3,https://github.com/acme/widgets/pull/9'
 PATH="$tmp/status-bin:$PATH" GC_FAIL=1 "$root/scripts/status.sh" --repo acme/widgets --state-dir "$tmp/status-state" --json >"$tmp/status-degraded.json"
 test "$(jq -r '.gas_city.ok' "$tmp/status-degraded.json")" = false
 test "$(jq -r '.gas_city.sessions.ok' "$tmp/status-degraded.json")" = true

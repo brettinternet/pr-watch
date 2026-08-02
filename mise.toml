@@ -7,6 +7,7 @@ bun = "latest"
 gh = "latest"
 jq = "latest"
 lefthook = "latest"
+python = "3.14"
 task = "latest"
 "npm:pyright" = "latest"
 

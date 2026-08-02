@@ -21,3 +21,6 @@ hooks/
 
 # JavaScript tooling
 node_modules/
+
+# Python tooling
+.venv/
