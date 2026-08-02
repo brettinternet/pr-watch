@@ -2,6 +2,7 @@
 bun = "latest"
 "github:gastownhall/gascity" = "latest"
 gh = "latest"
+jq = "latest"
 lefthook = "latest"
 task = "latest"
 

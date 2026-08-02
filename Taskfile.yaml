@@ -45,6 +45,10 @@ tasks:
     deps: [city:start]
     cmd: ./scripts/watch-prs.sh --watch {{.CLI_ARGS}}
 
+  status:
+    desc: Show review and runner status (task status -- --repo OWNER/REPO --json)
+    cmd: ./scripts/status.sh {{.CLI_ARGS}}
+
   notify:
     desc: Run a notification hook (task notify -- --event EVENT --pr URL --hook PATH)
     cmd: ./scripts/notify.sh {{.CLI_ARGS}}

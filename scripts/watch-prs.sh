@@ -38,7 +38,7 @@ instructions=${PR_WATCH_INSTRUCTIONS:-Review for correctness, security, regressi
 hook=${PR_WATCH_HOOK:-}
 provider=${PR_WATCH_PROVIDER:-codex}
 target=${PR_WATCH_TARGET:-}
-state_dir=${PR_WATCH_STATE_DIR:-$PWD/.pr-watch}
+state_dir=${PR_WATCH_STATE_DIR:-${GC_CITY:-$PWD}/.pr-watch}
 review_timeout=${PR_WATCH_REVIEW_TIMEOUT:-0}
 review_jitter=${PR_WATCH_REVIEW_JITTER:-0}
 limit=${PR_WATCH_LIMIT:-30}
@@ -123,6 +123,8 @@ fi
 mkdir -p "$state_dir"
 state_file="$state_dir/dispatched-prs"
 touch "$state_file"
+heartbeat_file="$state_dir/heartbeat.json"
+events_file="$state_dir/events.jsonl"
 
 policy_hash=$(printf '%s\0%s\0%s' "$instructions" "$provider" "$target" | shasum -a 256 | cut -d ' ' -f 1)
 
@@ -131,7 +133,29 @@ dispatch_key() {
 }
 
 already_dispatched() {
-  grep -Fqx -- "$(dispatch_key "$1" "$2")" "$state_file"
+  grep -Fqx -- "$(dispatch_key "$1" "$2")" "$state_file" ||
+    jq -e --arg pr "$1" --arg head "$2" --arg policy "$policy_hash" \
+      'select(.pr_url == $pr and .head_oid == $head and .policy_hash == $policy)' \
+      "$state_dir/dispatches.jsonl" >/dev/null 2>&1
+}
+
+write_heartbeat() {
+  local status=$1 error=${2:-} tmp
+  tmp=$(mktemp "$state_dir/.heartbeat.XXXXXX")
+  jq -cn --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg status "$status" \
+    --arg repo "$repository" --arg org "$organization" --arg user "$user" --arg error "$error" \
+    '{timestamp:$timestamp,status:$status,scope:{repo:$repo,org:$org,user:$user},error:($error // "")}' >"$tmp"
+  mv "$tmp" "$heartbeat_file"
+}
+
+record_event() {
+  local event=$1 pr_url=$2 head_oid=${3:-} error=${4:-}
+  local event_record
+  event_record=$(jq -cn --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg event "$event" \
+    --arg pr_url "$pr_url" --arg head_oid "$head_oid" --arg error "$error" --arg policy_hash "$policy_hash" \
+    '{timestamp:$timestamp,event:$event,pr_url:$pr_url,head_oid:$head_oid,policy_hash:$policy_hash,error:($error // "")}')
+  printf '%s\n' "$event_record" >>"$events_file"
+  gc event emit "review.$event" --subject "$pr_url" --payload "$event_record" >/dev/null 2>&1 || true
 }
 
 
@@ -147,6 +171,7 @@ random_jitter() {
     fi
   done
 }
+waited_for_dispatch=0
 wait_before_dispatch() {
   local delay=$review_timeout
   if ((review_jitter > 0)); then
@@ -156,6 +181,7 @@ wait_before_dispatch() {
     printf 'Waiting %s seconds before dispatching a PR review.\n' "$delay" >&2
     sleep "$delay"
   fi
+  waited_for_dispatch=$delay
 }
 
 dispatch_once() {
@@ -168,34 +194,91 @@ dispatch_once() {
     search_args+=(--owner "$user")
   fi
 
-  local pr_url head_ref_oid pr_urls
+  local pr_url head_ref_oid pr_urls refreshed_pr_urls
   local -a dispatch_args
-  pr_urls=$(gh "${search_args[@]}")
+  if ! pr_urls=$(gh "${search_args[@]}" 2>"$state_dir/.search-error"); then
+    local local_error
+    local_error=$(cat "$state_dir/.search-error" 2>/dev/null || true)
+    write_heartbeat failure "$local_error"
+    record_event failed "" "" "$local_error"
+    trash "$state_dir/.search-error" 2>/dev/null || true
+    return 1
+  fi
+  trash "$state_dir/.search-error" 2>/dev/null || true
   while IFS= read -r pr_url; do
     [[ -z $pr_url ]] && continue
-    head_ref_oid=$(gh pr view "$pr_url" --json headRefOid --jq .headRefOid)
+    if ! head_ref_oid=$(gh pr view "$pr_url" --json headRefOid --jq .headRefOid 2>"$state_dir/.view-error"); then
+      local local_error
+      local_error=$(cat "$state_dir/.view-error" 2>/dev/null || true)
+      trash "$state_dir/.view-error" 2>/dev/null || true
+      write_heartbeat failure "$local_error"
+      record_event failed "$pr_url" "" "$local_error"
+      return 1
+    fi
+    trash "$state_dir/.view-error" 2>/dev/null || true
     if already_dispatched "$pr_url" "$head_ref_oid"; then
       continue
     fi
+    wait_before_dispatch
 
+    if ((waited_for_dispatch > 0)); then
+      if ! refreshed_pr_urls=$(gh "${search_args[@]}" 2>"$state_dir/.search-error"); then
+        local local_error
+        local_error=$(cat "$state_dir/.search-error" 2>/dev/null || true)
+        trash "$state_dir/.search-error" 2>/dev/null || true
+        write_heartbeat failure "$local_error"
+        record_event failed "$pr_url" "$head_ref_oid" "$local_error"
+        return 1
+      fi
+      trash "$state_dir/.search-error" 2>/dev/null || true
+      if ! grep -Fqx -- "$pr_url" <<<"$refreshed_pr_urls"; then
+        record_event skipped "$pr_url" "$head_ref_oid" "Review is no longer requested"
+        continue
+      fi
+      if ! head_ref_oid=$(gh pr view "$pr_url" --json headRefOid --jq .headRefOid 2>"$state_dir/.view-error"); then
+        local local_error
+        local_error=$(cat "$state_dir/.view-error" 2>/dev/null || true)
+        trash "$state_dir/.view-error" 2>/dev/null || true
+        write_heartbeat failure "$local_error"
+        record_event failed "$pr_url" "" "$local_error"
+        return 1
+      fi
+      trash "$state_dir/.view-error" 2>/dev/null || true
+      if already_dispatched "$pr_url" "$head_ref_oid"; then
+        continue
+      fi
+    fi
+
+    record_event discovered "$pr_url" "$head_ref_oid"
     dispatch_args=(
       --pr "$pr_url"
       --instructions "$instructions"
       --provider "$provider"
       --target "$target"
+      --state-dir "$state_dir"
+      --head-oid "$head_ref_oid"
     )
     if [[ -n $hook ]]; then
       dispatch_args+=(--hook "$hook")
     fi
-    wait_before_dispatch
-    "${GC_CITY:-$PWD}/scripts/dispatch-review.sh" "${dispatch_args[@]}"
+    if ! "${GC_CITY:-$PWD}/scripts/dispatch-review.sh" "${dispatch_args[@]}"; then
+      write_heartbeat failure "Review dispatch failed for $pr_url"
+      return 1
+    fi
 
     dispatch_key "$pr_url" "$head_ref_oid" >> "$state_file"
   done <<< "$pr_urls"
+  write_heartbeat success
 }
 
-dispatch_once
-while [[ $watch == 1 ]]; do
-  sleep "$interval"
+if [[ $watch != 1 ]]; then
   dispatch_once
+  exit 0
+fi
+
+while :; do
+  if ! dispatch_once; then
+    printf 'PR watch poll failed; retrying in %s seconds.\n' "$interval" >&2
+  fi
+  sleep "$interval"
 done

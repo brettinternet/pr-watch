@@ -21,6 +21,24 @@ task watch:once -- --repo OWNER/REPOSITORY --provider codex
 task watch -- --org ORGANIZATION --provider omp
 ```
 
+Inspect the current review pipeline and merge readiness (the JSON form is
+intended for remote dashboards and scripts):
+
+```sh
+task status -- --repo OWNER/REPOSITORY
+task status -- --repo OWNER/REPOSITORY --json
+```
+
+The status output joins GitHub's current PR/review/check data with local
+dispatch records and Gas City's health probe. `review_state` is `available`,
+`dispatched`, `reviewed`, `failed`, or `no_longer_requested`; previously
+dispatched PRs remain visible after their review request is cleared. `readiness`
+is reported separately with reasons such as `draft`, `conflicts`, `behind`,
+`merge_blocked`, `checks_failed`, or `checks_pending`.
+The watcher writes `.pr-watch/heartbeat.json`, `events.jsonl`, and
+`dispatches.jsonl`; a failed GitHub poll is retained in the heartbeat and shown
+as degraded status.
+
 Add review-specific criteria with `--instructions` or `PR_WATCH_INSTRUCTIONS`.
 
 ## Review timing
