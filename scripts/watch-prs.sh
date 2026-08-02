@@ -17,6 +17,7 @@ Scope (exactly one required):
 Options:
   --review-requested USER   Filter by requested reviewer (PR_WATCH_REVIEW_REQUESTED; default: @me)
   --no-review-requested     Do not filter by requested reviewer
+  --search-query QUERY      Additional GitHub search query (PR_WATCH_SEARCH_QUERY)
   --instructions TEXT       Additional review instructions (PR_WATCH_INSTRUCTIONS)
   --instructions-file PATH  Read additional review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
   --hook PATH               Executable notification hook (PR_WATCH_HOOK)
@@ -41,6 +42,7 @@ repository=${PR_WATCH_REPOSITORY:-}
 organization=${PR_WATCH_ORGANIZATION:-}
 user=${PR_WATCH_USER:-}
 review_requested=${PR_WATCH_REVIEW_REQUESTED-@me}
+search_query=${PR_WATCH_SEARCH_QUERY-}
 instructions=${PR_WATCH_INSTRUCTIONS:-}
 instructions_file=${PR_WATCH_INSTRUCTIONS_FILE:-}
 hook=${PR_WATCH_HOOK:-}
@@ -63,6 +65,7 @@ while (($#)); do
     --user) user=${2:?missing value for --user}; repository=; organization=; shift 2 ;;
     --review-requested) review_requested=${2:?missing value for --review-requested}; shift 2 ;;
     --no-review-requested) review_requested=; shift ;;
+    --search-query) search_query=${2:?missing value for --search-query}; shift 2 ;;
     --instructions) instructions=${2:?missing value for --instructions}; instructions_file=; shift 2 ;;
     --instructions-file) instructions_file=${2:?missing value for --instructions-file}; instructions=; shift 2 ;;
     --hook) hook=${2:?missing value for --hook}; shift 2 ;;
@@ -306,6 +309,9 @@ dispatch_once() {
     search_args+=(--owner "$organization")
   else
     search_args+=(--owner "$user")
+  fi
+  if [[ -n $search_query ]]; then
+    search_args+=(-- "$search_query")
   fi
 
   local pr_url head_ref_oid pr_urls refreshed_pr_urls

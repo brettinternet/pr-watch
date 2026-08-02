@@ -7,6 +7,7 @@ unset \
   PR_WATCH_ORGANIZATION \
   PR_WATCH_USER \
   PR_WATCH_REVIEW_REQUESTED \
+  PR_WATCH_SEARCH_QUERY \
   PR_WATCH_INSTRUCTIONS \
   PR_WATCH_INSTRUCTIONS_FILE \
   PR_WATCH_HOOK \
@@ -277,6 +278,16 @@ if grep -Fq -- '--review-requested' "$tmp/review-requested-none.log"; then
   exit 1
 fi
 
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$root" \
+GC_LOG="$gc_log" \
+GH_SEARCH_LOG="$tmp/search-query.log" \
+"$root/scripts/watch-prs.sh" \
+  --repo acme/widgets \
+  --state-dir "$tmp/search-query" \
+  --search-query 'created:>=2026-08-01T00:00:00-06:00 draft:false'
+grep -Fq -- '-- created:>=2026-08-01T00:00:00-06:00 draft:false' "$tmp/search-query.log"
+
 cat >"$tmp/review-instructions.md" <<'EOF'
 Prioritize authorization changes and migration rollback safety.
 EOF
@@ -433,6 +444,8 @@ test "$(jq -r '.github.ok' "$tmp/status-detail-degraded.json")" = false
 test "$(jq -r '.pull_requests[1].probe.ok' "$tmp/status-detail-degraded.json")" = false
 test "$(jq -r '.pull_requests[1].readiness.reason' "$tmp/status-detail-degraded.json")" = probe_failed
 test "$(jq -r '.pull_requests[1].url' "$tmp/status-detail-degraded.json")" = https://github.com/acme/widgets/pull/2
+PATH="$tmp/status-bin:$PATH" STATUS_SEARCH_LOG="$tmp/status-search-query.log" "$root/scripts/status.sh" --repo acme/widgets --state-dir "$tmp/status-state" --search-query 'draft:false' --json >"$tmp/status-search-query.json"
+grep -Fq -- '-- draft:false' "$tmp/status-search-query.log"
 PATH="$tmp/status-bin:$PATH" STATUS_SEARCH_LOG="$tmp/status-no-filter-search.log" "$root/scripts/status.sh" --repo acme/widgets --state-dir "$tmp/status-state" --no-review-requested --json >"$tmp/status-no-filter.json"
 if grep -Fq -- '--review-requested' "$tmp/status-no-filter-search.log"; then
   printf 'Status retained a disabled review-requested filter.\n' >&2

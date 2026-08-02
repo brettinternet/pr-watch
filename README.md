@@ -82,6 +82,18 @@ task watch:once -- --repo OWNER/REPOSITORY --no-review-requested
 
 The equivalent environment variable is `PR_WATCH_REVIEW_REQUESTED` and defaults to `@me`. Set it to an empty value to watch all matching open PRs in the selected scope. The same setting applies to `task status`.
 
+### Add GitHub search qualifiers
+
+Use `--search-query` or `PR_WATCH_SEARCH_QUERY` for additional GitHub search syntax:
+
+```sh
+task watch:once -- \
+  --repo OWNER/REPOSITORY \
+  --search-query 'created:>=2026-08-01T00:00:00-06:00 draft:false'
+```
+
+The query is an additional constraint; the watcher still enforces open state, the configured review-requested filter, and the selected scope. The same query applies to delayed revalidation and `task status`.
+
 ### Dispatch one PR directly
 
 ```sh
@@ -317,6 +329,7 @@ CLI flags override their matching environment variables.
 | `PR_WATCH_ORGANIZATION`           | Scope repositories owned by an organization.                       | —                                                     |
 | `PR_WATCH_USER`                   | Scope repositories owned by a user.                                | —                                                     |
 | `PR_WATCH_REVIEW_REQUESTED`       | Filter by requested reviewer; empty watches all matching PRs.      | `@me`                                                 |
+| `PR_WATCH_SEARCH_QUERY`           | Additional GitHub search qualifiers.                               | —                                                     |
 | `PR_WATCH_INSTRUCTIONS`           | Additional review criteria.                                        | Correctness, security, regressions, and missing tests |
 | `PR_WATCH_INSTRUCTIONS_FILE`      | Read additional review criteria from a text file.                  | —                                                     |
 | `PR_WATCH_PROVIDER`               | `codex`, `claude`, or `omp`.                                       | `codex`                                               |
@@ -410,7 +423,7 @@ Prefer pushing a new commit or changing review criteria, which creates a new ide
 
 ## Workflow details
 
-1. The watcher runs `gh search prs --state open` within the selected scope, adding the configured `--review-requested` filter when enabled (default `@me`).
+1. The watcher runs `gh search prs --state open` within the selected scope, adding the configured review-requested filter (default `@me`) and search query when configured.
 2. It reads each current head SHA and skips an existing PR/head/policy dispatch identity.
 3. After any configured delay, it revalidates the review request and head.
 4. It dispatches the `pr-review` Gas City formula and durably records the returned workflow identifiers before running optional notifications.
