@@ -1,6 +1,6 @@
 # PR Watch
 
-PR Watch finds open GitHub pull requests where the authenticated `gh` user is requested as a reviewer and routes each current head revision to a Gas City reviewer powered by Codex, Claude, or OMP.
+PR Watch finds open GitHub pull requests matching the configured review-requested filter (the authenticated `gh` user by default) and routes each current head revision to a Gas City reviewer powered by Codex, Claude, or OMP.
 
 It posts the review on GitHub, records durable dispatch and lifecycle evidence locally, and exposes text or JSON status suitable for remote monitoring.
 
@@ -70,6 +70,17 @@ task watch -- --user USER --limit 50
 ```
 
 `--limit` is the maximum number of matching PRs considered during one poll; the default is `30`.
+
+### Choose which review requests to watch
+
+The default filter is `--review-requested @me`. Use a specific user or team, or explicitly remove the filter:
+
+```sh
+task watch:once -- --repo OWNER/REPOSITORY --review-requested USER_OR_TEAM
+task watch:once -- --repo OWNER/REPOSITORY --no-review-requested
+```
+
+The equivalent environment variable is `PR_WATCH_REVIEW_REQUESTED` and defaults to `@me`. Set it to an empty value to watch all matching open PRs in the selected scope. The same setting applies to `task status`.
 
 ### Dispatch one PR directly
 
@@ -305,6 +316,7 @@ CLI flags override their matching environment variables.
 | `PR_WATCH_REPOSITORY`             | Scope one `OWNER/REPOSITORY`.                                      | —                                                     |
 | `PR_WATCH_ORGANIZATION`           | Scope repositories owned by an organization.                       | —                                                     |
 | `PR_WATCH_USER`                   | Scope repositories owned by a user.                                | —                                                     |
+| `PR_WATCH_REVIEW_REQUESTED`       | Filter by requested reviewer; empty watches all matching PRs.      | `@me`                                                 |
 | `PR_WATCH_INSTRUCTIONS`           | Additional review criteria.                                        | Correctness, security, regressions, and missing tests |
 | `PR_WATCH_INSTRUCTIONS_FILE`      | Read additional review criteria from a text file.                  | —                                                     |
 | `PR_WATCH_PROVIDER`               | `codex`, `claude`, or `omp`.                                       | `codex`                                               |
@@ -398,7 +410,7 @@ Prefer pushing a new commit or changing review criteria, which creates a new ide
 
 ## Workflow details
 
-1. The watcher runs `gh search prs --state open --review-requested @me` within the selected scope.
+1. The watcher runs `gh search prs --state open` within the selected scope, adding the configured `--review-requested` filter when enabled (default `@me`).
 2. It reads each current head SHA and skips an existing PR/head/policy dispatch identity.
 3. After any configured delay, it revalidates the review request and head.
 4. It dispatches the `pr-review` Gas City formula and durably records the returned workflow identifiers before running optional notifications.

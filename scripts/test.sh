@@ -6,6 +6,7 @@ unset \
   PR_WATCH_REPOSITORY \
   PR_WATCH_ORGANIZATION \
   PR_WATCH_USER \
+  PR_WATCH_REVIEW_REQUESTED \
   PR_WATCH_INSTRUCTIONS \
   PR_WATCH_INSTRUCTIONS_FILE \
   PR_WATCH_HOOK \
@@ -34,6 +35,9 @@ cat >"$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $1 == search && $2 == prs ]]; then
+  if [[ -n ${GH_SEARCH_LOG:-} ]]; then
+    printf '%s\n' "$*" >>"$GH_SEARCH_LOG"
+  fi
   if [[ ${FAKE_SEARCH_FAILURE:-0} == 1 ]]; then
     exit 42
   fi
@@ -241,6 +245,38 @@ grep -Fq -- '"bead_id":"bead-test"' "$tmp/state/dispatches.jsonl"
 grep -Fq -- '"event":"discovered"' "$tmp/state/events.jsonl"
 test "$(jq -r .status "$tmp/state/heartbeat.json")" = success
 
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$root" \
+GC_LOG="$gc_log" \
+GH_SEARCH_LOG="$tmp/review-requested-default.log" \
+"$root/scripts/watch-prs.sh" \
+  --repo acme/widgets \
+  --state-dir "$tmp/review-requested-default"
+grep -Fq -- '--review-requested @me' "$tmp/review-requested-default.log"
+
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$root" \
+GC_LOG="$gc_log" \
+GH_SEARCH_LOG="$tmp/review-requested-custom.log" \
+"$root/scripts/watch-prs.sh" \
+  --repo acme/widgets \
+  --state-dir "$tmp/review-requested-custom" \
+  --review-requested octocat
+grep -Fq -- '--review-requested octocat' "$tmp/review-requested-custom.log"
+
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$root" \
+GC_LOG="$gc_log" \
+GH_SEARCH_LOG="$tmp/review-requested-none.log" \
+"$root/scripts/watch-prs.sh" \
+  --repo acme/widgets \
+  --state-dir "$tmp/review-requested-none" \
+  --no-review-requested
+if grep -Fq -- '--review-requested' "$tmp/review-requested-none.log"; then
+  printf 'Watcher retained a disabled review-requested filter.\n' >&2
+  exit 1
+fi
+
 cat >"$tmp/review-instructions.md" <<'EOF'
 Prioritize authorization changes and migration rollback safety.
 EOF
@@ -352,6 +388,9 @@ cat >"$tmp/status-bin/gh" <<'EOF'
 set -euo pipefail
 if [[ $1 == api ]]; then printf 'reviewer\n'; exit 0; fi
 if [[ $1 == search ]]; then
+  if [[ -n ${STATUS_SEARCH_LOG:-} ]]; then
+    printf '%s\n' "$*" >>"$STATUS_SEARCH_LOG"
+  fi
   if [[ ${STATUS_ONLY_PR2:-0} == 1 ]]; then printf '%s\n' 'https://github.com/acme/widgets/pull/2';
   else printf '%s\n' 'https://github.com/acme/widgets/pull/1' 'https://github.com/acme/widgets/pull/2'; fi
   exit 0
@@ -374,7 +413,8 @@ EOF
 chmod +x "$tmp/status-bin"/*
 printf '%s\n' $'https://github.com/acme/widgets/pull/1\thead-1\tlegacy-policy' >"$tmp/status-state/dispatched-prs"
 jq -cn --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{timestamp:$timestamp,status:"success"}' >"$tmp/status-state/heartbeat.json"
-PATH="$tmp/status-bin:$PATH" "$root/scripts/status.sh" --repo acme/widgets --state-dir "$tmp/status-state" --json >"$tmp/status.json"
+PATH="$tmp/status-bin:$PATH" STATUS_SEARCH_LOG="$tmp/status-default-search.log" "$root/scripts/status.sh" --repo acme/widgets --state-dir "$tmp/status-state" --json >"$tmp/status.json"
+grep -Fq -- '--review-requested @me' "$tmp/status-default-search.log"
 test "$(jq -r '.pull_requests[0].review_state' "$tmp/status.json")" = reviewed
 test "$(jq -r '.pull_requests[0].readiness.reason' "$tmp/status.json")" = checks_failed
 test "$(jq -r '.pull_requests[1].readiness.reason' "$tmp/status.json")" = draft
@@ -393,6 +433,11 @@ test "$(jq -r '.github.ok' "$tmp/status-detail-degraded.json")" = false
 test "$(jq -r '.pull_requests[1].probe.ok' "$tmp/status-detail-degraded.json")" = false
 test "$(jq -r '.pull_requests[1].readiness.reason' "$tmp/status-detail-degraded.json")" = probe_failed
 test "$(jq -r '.pull_requests[1].url' "$tmp/status-detail-degraded.json")" = https://github.com/acme/widgets/pull/2
+PATH="$tmp/status-bin:$PATH" STATUS_SEARCH_LOG="$tmp/status-no-filter-search.log" "$root/scripts/status.sh" --repo acme/widgets --state-dir "$tmp/status-state" --no-review-requested --json >"$tmp/status-no-filter.json"
+if grep -Fq -- '--review-requested' "$tmp/status-no-filter-search.log"; then
+  printf 'Status retained a disabled review-requested filter.\n' >&2
+  exit 1
+fi
 printf '%s\n' '{malformed' >"$tmp/status-state/heartbeat.json"
 PATH="$tmp/status-bin:$PATH" "$root/scripts/status.sh" --repo acme/widgets --state-dir "$tmp/status-state" --json >"$tmp/status-invalid-heartbeat.json"
 test "$(jq -r '.watcher.status' "$tmp/status-invalid-heartbeat.json")" = invalid

@@ -2,18 +2,21 @@
 set -euo pipefail
 
 usage() { cat <<'EOF'
-Usage: scripts/status.sh (--repo OWNER/REPO | --org ORG | --user USER) [--state-dir PATH] [--stale-after SECONDS] [--json]
+Usage: scripts/status.sh (--repo OWNER/REPO | --org ORG | --user USER) [--review-requested USER | --no-review-requested] [--state-dir PATH] [--stale-after SECONDS] [--json]
 Show review-requested PR pipeline and merge-readiness status.
 EOF
 }
 
 repository=${PR_WATCH_REPOSITORY:-}; organization=${PR_WATCH_ORGANIZATION:-}; user=${PR_WATCH_USER:-}
+review_requested=${PR_WATCH_REVIEW_REQUESTED-@me}
 state_dir=${PR_WATCH_STATE_DIR:-${GC_CITY:-$PWD}/.pr-watch}; json_output=0; stale_after=${PR_WATCH_HEARTBEAT_STALE_AFTER:-900}
 while (($#)); do
   case $1 in
     --repo) repository=${2:?missing value for --repo}; organization=; user=; shift 2 ;;
     --org) organization=${2:?missing value for --org}; repository=; user=; shift 2 ;;
     --user) user=${2:?missing value for --user}; repository=; organization=; shift 2 ;;
+    --review-requested) review_requested=${2:?missing value for --review-requested}; shift 2 ;;
+    --no-review-requested) review_requested=; shift ;;
     --state-dir) state_dir=${2:?missing value for --state-dir}; shift 2 ;;
     --stale-after) stale_after=${2:?missing value for --stale-after}; shift 2 ;;
     --json) json_output=1; shift ;;
@@ -26,7 +29,8 @@ if ((scope_count != 1)); then printf 'Specify exactly one scope: --repo, --org, 
 if [[ ! $stale_after =~ ^[0-9]+$ ]]; then printf '%s\n' '--stale-after must be a non-negative integer.' >&2; exit 2; fi
 
 mkdir -p "$state_dir"
-search_args=(search prs --state open --review-requested @me --json url --jq '.[].url' --limit "${PR_WATCH_LIMIT:-30}")
+search_args=(search prs --state open --json url --jq '.[].url' --limit "${PR_WATCH_LIMIT:-30}")
+if [[ -n $review_requested ]]; then search_args+=(--review-requested "$review_requested"); fi
 if [[ -n $repository ]]; then search_args+=(--repo "$repository"); elif [[ -n $organization ]]; then search_args+=(--owner "$organization"); else search_args+=(--owner "$user"); fi
 search_error=''; if ! pr_urls=$(gh "${search_args[@]}" 2>"$state_dir/.status-search-error"); then search_error=$(cat "$state_dir/.status-search-error" 2>/dev/null || true); pr_urls=''; fi
 trash "$state_dir/.status-search-error" 2>/dev/null || true
