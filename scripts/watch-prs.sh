@@ -110,7 +110,8 @@ dispatch_once() {
     search_args+=(--owner "$user")
   fi
 
-  local pr_url head_ref_oid
+  local pr_url head_ref_oid pr_urls
+  pr_urls=$(gh "${search_args[@]}")
   while IFS= read -r pr_url; do
     [[ -z $pr_url ]] && continue
     head_ref_oid=$(gh pr view "$pr_url" --json headRefOid --jq .headRefOid)
@@ -125,7 +126,7 @@ dispatch_once() {
       --provider "$provider" \
       --target "$target"
     dispatch_key "$pr_url" "$head_ref_oid" >> "$state_file"
-  done < <(gh "${search_args[@]}")
+  done <<< "$pr_urls"
 }
 
 dispatch_once

@@ -13,6 +13,9 @@ cat >"$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $1 == search && $2 == prs ]]; then
+  if [[ ${FAKE_SEARCH_FAILURE:-0} == 1 ]]; then
+    exit 42
+  fi
   printf '%s\n' \
     'https://github.com/acme/widgets/pull/1' \
     'https://github.com/acme/widgets/pull/2'
@@ -97,6 +100,11 @@ fi
 
 if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/watch-prs.sh" --state-dir "$tmp/state"; then
   printf 'Watcher accepted a missing scope.\n' >&2
+  exit 1
+fi
+
+if PATH="$tmp/bin:$PATH" GC_CITY="$root" FAKE_SEARCH_FAILURE=1 "$root/scripts/watch-prs.sh" --repo acme/widgets --state-dir "$tmp/failed-search"; then
+  printf 'Watcher accepted a failed GitHub search.\n' >&2
   exit 1
 fi
 
