@@ -11,8 +11,10 @@ if [[ $PR_WATCH_EVENT != reviewed ]]; then
 fi
 
 curl --fail --silent --show-error \
-  --form-string "token=$PUSHOVER_TOKEN" \
-  --form-string "user=$PUSHOVER_USER_KEY" \
-  --form-string 'title=PR Watch' \
-  --form-string "message=$PR_WATCH_EVENT: $PR_WATCH_PR_URL" \
-  https://api.pushover.net/1/messages.json >/dev/null
+  --config - \
+  https://api.pushover.net/1/messages.json >/dev/null <<EOF
+form-string = "token=$PUSHOVER_TOKEN"
+form-string = "user=$PUSHOVER_USER_KEY"
+form-string = "title=PR Watch"
+form-string = "message=$PR_WATCH_EVENT: $PR_WATCH_PR_URL"
+EOF

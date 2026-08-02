@@ -53,6 +53,7 @@ cat >"$tmp/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >>"$CURL_LOG"
+cat >>"$CURL_LOG"
 EOF
 chmod +x "$tmp/bin/curl"
 
@@ -124,8 +125,8 @@ SLEEP_LOG="$tmp/sleep.log" \
 "$root/scripts/watch-prs.sh" \
   --repo acme/widgets \
   --state-dir "$tmp/delayed" \
-  --timeout 2 \
-  --jitter 3
+  --timeout 002 \
+  --jitter 003
 while IFS= read -r delay; do
   case $delay in
     2|3|4|5) ;;

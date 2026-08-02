@@ -84,14 +84,17 @@ if [[ -z $target ]]; then
 fi
 
 if [[ ! $limit =~ ^[1-9][0-9]*$ || ! $interval =~ ^[1-9][0-9]*$ ]]; then
-  printf '--limit and --interval must be positive integers.\n' >&2
+  printf '%s\n' '--limit and --interval must be positive integers.' >&2
   exit 2
 fi
 
 if [[ ! $review_timeout =~ ^[0-9]+$ || ! $review_jitter =~ ^[0-9]+$ ]]; then
-  printf '--timeout and --jitter must be non-negative integers.\n' >&2
+  printf '%s\n' '--timeout and --jitter must be non-negative integers.' >&2
   exit 2
 fi
+
+review_timeout=$((10#$review_timeout))
+review_jitter=$((10#$review_jitter))
 if [[ -n $hook && ! -x $hook ]]; then
   printf 'Notification hook is not executable: %s\n' "$hook" >&2
   exit 2
