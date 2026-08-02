@@ -1,0 +1,292 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import dispatch_review  # noqa: E402
+import status as status_script  # noqa: E402
+import watch_prs  # noqa: E402
+
+
+class DispatchReviewTests(unittest.TestCase):
+    def test_parse_args_reports_help_unknown_and_missing_values(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                values, code = dispatch_review.parse_args(["--help"])
+            self.assertIsNone(values)
+            self.assertEqual(code, 0)
+            self.assertIn("Usage:", stdout.getvalue())
+
+            for argv in (["--wat"], ["--pr"]):
+                with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
+                    values, code = dispatch_review.parse_args(list(argv))
+                    self.assertIsNone(values)
+                    self.assertEqual(code, 2)
+
+    def test_cli_instruction_sources_replace_each_other(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {"PR_WATCH_INSTRUCTIONS": "environment", "PR_WATCH_INSTRUCTIONS_FILE": "old.txt"},
+            clear=True,
+        ):
+            values, code = dispatch_review.parse_args(["--instructions", "cli"])
+            assert values is not None
+            self.assertEqual(code, 0)
+            self.assertEqual(values["instructions"], "cli")
+            self.assertEqual(values["instructions_file"], "")
+
+            values, code = dispatch_review.parse_args(["--instructions-file", "new.txt"])
+            assert values is not None
+            self.assertEqual(code, 0)
+            self.assertEqual(values["instructions"], "")
+            self.assertEqual(values["instructions_file"], "new.txt")
+
+    def test_main_rejects_conflicting_sources_and_partial_pushover(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "PR_WATCH_PR_URL": "https://github.com/acme/widgets/pull/1",
+                    "PR_WATCH_INSTRUCTIONS": "one",
+                    "PR_WATCH_INSTRUCTIONS_FILE": "two",
+                },
+                clear=True,
+            ):
+                self.assertEqual(dispatch_review.main([]), 2)
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "PR_WATCH_PR_URL": "https://github.com/acme/widgets/pull/1",
+                    "PUSHOVER_TOKEN": "token",
+                },
+                clear=True,
+            ):
+                self.assertEqual(dispatch_review.main([]), 2)
+
+    def test_jq_alternative_and_raw_text_cover_result_shapes(self) -> None:
+        value = {"result": {"workflowId": "workflow-1"}, "false_value": False}
+        self.assertEqual(
+            dispatch_review.jq_alternative(
+                value,
+                [("missing",), ("false_value",), ("result", "workflowId")],
+            ),
+            "workflow-1",
+        )
+        self.assertEqual(dispatch_review.jq_alternative(value, [("result", "missing")]), "")
+        cases = [
+            (None, ""),
+            (True, "true"),
+            (False, "false"),
+            ({"a": 1}, '{"a":1}'),
+            ([1, 2], "[1,2]"),
+            (7, "7"),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(dispatch_review.value_as_raw_text(raw), expected)
+
+
+class StatusTests(unittest.TestCase):
+    def test_readiness_classifies_every_state(self) -> None:
+        cases = [
+            ({}, "probe failed", ("unknown", "probe_failed")),
+            ({"isDraft": True}, "", ("blocked", "draft")),
+            ({"mergeable": "CONFLICTING"}, "", ("blocked", "conflicts")),
+            ({"mergeStateStatus": "DIRTY"}, "", ("blocked", "conflicts")),
+            ({"mergeStateStatus": "BEHIND"}, "", ("blocked", "behind")),
+            ({"mergeStateStatus": "BLOCKED"}, "", ("blocked", "merge_blocked")),
+            ({"mergeStateStatus": "UNSTABLE"}, "", ("blocked", "checks_failed")),
+            ({"mergeable": "UNKNOWN"}, "", ("unknown", "mergeability_unknown")),
+            ({"statusCheckRollup": [{"conclusion": "ERROR"}]}, "", ("blocked", "checks_failed")),
+            ({"statusCheckRollup": [{"status": "IN_PROGRESS"}]}, "", ("pending", "checks_pending")),
+            ({"mergeStateStatus": "CLEAN", "statusCheckRollup": []}, "", ("ready", "ready")),
+        ]
+        for details, error, expected in cases:
+            with self.subTest(details=details, error=error):
+                self.assertEqual(status_script.readiness(details, error), expected)
+
+    def test_parse_args_handles_help_unknown_and_conflicting_scopes(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as help_error:
+            status_script.parse_args(["--help"])
+        self.assertEqual(help_error.exception.code, 0)
+
+        for argv in (["--wat"], ["--repo", "acme/widgets", "--org", "acme"]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    status_script.parse_args(list(argv))
+                self.assertEqual(error.exception.code, 2)
+
+    def test_json_helpers_reject_invalid_inputs(self) -> None:
+        self.assertEqual(status_script.parse_json("false"), (False, None))
+        self.assertEqual(status_script.parse_json("{bad"), (False, None))
+        self.assertEqual(status_script.parse_json('{"ok":true}'), (True, {"ok": True}))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            self.assertEqual(status_script.load_jsonl(path), [])
+            path.write_text('{"event":"one"}\n{bad\n')
+            self.assertEqual(status_script.load_jsonl(path), [])
+            path.write_text('{"event":"one"}\n\n{"event":"two"}\n')
+            self.assertEqual(
+                status_script.load_jsonl(path),
+                [{"event": "one"}, {"event": "two"}],
+            )
+
+    def test_heartbeat_handles_missing_invalid_fresh_and_stale(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            state_dir = Path(directory)
+            self.assertEqual(status_script.heartbeat_data(state_dir, 900), (None, "missing", True))
+
+            heartbeat = state_dir / "heartbeat.json"
+            heartbeat.write_text("{bad")
+            self.assertEqual(status_script.heartbeat_data(state_dir, 900), (None, "invalid", True))
+
+            fresh = {"timestamp": status_script.utc_timestamp(), "status": "success"}
+            heartbeat.write_text(json.dumps(fresh))
+            self.assertEqual(status_script.heartbeat_data(state_dir, 900), (fresh, "success", False))
+
+            stale = {"timestamp": "not-a-time", "status": None}
+            heartbeat.write_text(json.dumps(stale))
+            self.assertEqual(status_script.heartbeat_data(state_dir, 900), (stale, "unknown", True))
+
+    def test_latest_matching_selects_latest_timestamp(self) -> None:
+        values = [
+            {"timestamp": "2026-01-01T00:00:00Z", "id": 1},
+            "ignored",
+            {"timestamp": "2026-01-02T00:00:00Z", "id": 2},
+        ]
+        self.assertEqual(
+            status_script.latest_matching(values, lambda item: "id" in item),
+            values[2],
+        )
+        self.assertIsNone(status_script.latest_matching(values, lambda item: False))
+
+
+class WatcherTests(unittest.TestCase):
+    def test_duration_and_interval_boundaries(self) -> None:
+        self.assertEqual(watch_prs.parse_duration("", "", 10, 100, "--delay", minute_label="--delay-minutes"), 0)
+        self.assertEqual(watch_prs.parse_duration("2", "", 10, 120, "--delay", minute_label="--delay-minutes"), 120)
+        self.assertEqual(watch_prs.parse_duration("", "007", 10, 100, "--delay", minute_label="--delay-minutes"), 7)
+        self.assertEqual(watch_prs.parse_interval("", ""), 300)
+        self.assertEqual(watch_prs.parse_interval("2", ""), 120)
+
+        invalid_calls = [
+            lambda: watch_prs.parse_duration("x", "", 10, 100, "--delay", minute_label="--delay-minutes"),
+            lambda: watch_prs.parse_duration("11", "", 10, 1000, "--delay", minute_label="--delay-minutes"),
+            lambda: watch_prs.parse_duration("", "101", 10, 100, "--delay", minute_label="--delay-minutes"),
+            lambda: watch_prs.parse_interval("x", ""),
+            lambda: watch_prs.parse_interval("35791395", ""),
+            lambda: watch_prs.parse_interval("", "007"),
+            lambda: watch_prs.parse_interval("", "0"),
+        ]
+        for call in invalid_calls:
+            with self.subTest(call=call), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    call()
+                self.assertEqual(error.exception.code, 2)
+
+    def test_parse_args_reads_instruction_file_and_normalizes_options(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            instructions = Path(directory) / "instructions.md"
+            instructions.write_text("Review concurrency.\n\n")
+            argv = [
+                "--org",
+                "acme",
+                "--instructions-file",
+                str(instructions),
+                "--timeout-minutes",
+                "2",
+                "--jitter",
+                "5",
+                "--interval",
+                "10",
+                "--search-query",
+                "draft:false",
+                "--no-review-requested",
+            ]
+            with mock.patch.dict(os.environ, {}, clear=True):
+                config = watch_prs.parse_args(argv)
+        assert config is not None
+        self.assertEqual(config["organization"], "acme")
+        self.assertEqual(config["instructions"], "Review concurrency.")
+        self.assertEqual(config["timeout"], 120)
+        self.assertEqual(config["jitter"], 5)
+        self.assertEqual(config["interval"], 10)
+        self.assertEqual(config["review_requested"], "")
+        self.assertEqual(config["target"], "reviewer-codex")
+
+    def test_parse_args_rejects_conflicts_and_invalid_values(self) -> None:
+        environments = [
+            {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_PROVIDER": "invalid"},
+            {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_LIMIT": "0"},
+            {
+                "PR_WATCH_REPOSITORY": "acme/widgets",
+                "PR_WATCH_INSTRUCTIONS": "one",
+                "PR_WATCH_INSTRUCTIONS_FILE": "two",
+            },
+        ]
+        for environment in environments:
+            with self.subTest(environment=environment), mock.patch.dict(
+                os.environ, environment, clear=True
+            ), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    watch_prs.parse_args([])
+                self.assertEqual(error.exception.code, 2)
+
+    def test_search_args_cover_user_filter_and_query(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True):
+            config = watch_prs.parse_args(
+                [
+                    "--user",
+                    "octocat",
+                    "--review-requested",
+                    "reviewer",
+                    "--search-query",
+                    "draft:false",
+                    "--state-dir",
+                    directory,
+                ]
+            )
+        assert config is not None
+        args = watch_prs.Watcher(config).search_args()
+        self.assertIn("--owner", args)
+        self.assertIn("octocat", args)
+        self.assertIn("--review-requested", args)
+        self.assertEqual(args[-2:], ["--", "draft:false"])
+
+    def test_wait_before_dispatch_propagates_sleep_failure(self) -> None:
+        config: dict[str, object] = {
+            "repository": "acme/widgets",
+            "organization": "",
+            "user": "",
+            "state_dir": ".pr-watch",
+            "instructions": "review",
+            "provider": "codex",
+            "target": "reviewer-codex",
+            "timeout": 1,
+            "jitter": 0,
+        }
+        watcher = watch_prs.Watcher(config)
+        failed_sleep = subprocess.CompletedProcess(["sleep", "1"], 9)
+        with mock.patch.object(watcher, "run_command", return_value=failed_sleep):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(
+                subprocess.CalledProcessError
+            ) as error:
+                watcher.wait_before_dispatch()
+        self.assertEqual(error.exception.returncode, 9)
+
+
+if __name__ == "__main__":
+    unittest.main()

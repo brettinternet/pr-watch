@@ -79,11 +79,17 @@ tasks:
 
   typecheck:
     desc: Check Python types
-    cmd: pyright scripts/*.py
+    cmd: PYTHONPATH=scripts pyright scripts/*.py tests/*.py
 
   test:
-    desc: Run watcher integration tests
-    cmd: ./scripts/test.sh
+    desc: Run Python unit and watcher integration tests
+    cmds:
+      - task: test:unit
+      - ./scripts/test.sh
+
+  test:unit:
+    desc: Run Python unit tests
+    cmd: mise exec uv -- uv run --no-config --no-env-file --no-python-downloads --python "$(mise which python)" python -B -m unittest discover -s tests -p 'test_*.py' -v
 
   create-env-file:
     desc: Create local environment variable file
