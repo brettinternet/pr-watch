@@ -3,20 +3,18 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import random
 import re
 import subprocess
 import sys
-import tempfile
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import cast
 
+from watcher_runtime import PollingWatcher
 
-USAGE = """Usage: scripts/watch-prs.sh (--repo OWNER/REPO | --org ORG | --user USER) [options]
+
+USAGE = """Usage: scripts/watch-review-requests.sh (--repo OWNER/REPO | --org ORG | --user USER) [options]
 
 Finds open pull requests matching the configured review-requested filter,
 dispatches each head revision and review policy once to Gas City, and records
@@ -36,7 +34,7 @@ Options:
   --hook PATH               Executable notification hook (PR_WATCH_HOOK)
   --provider NAME           claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT            Override the selected provider's reviewer agent (PR_WATCH_TARGET)
-  --state-dir PATH          Local dispatch state (PR_WATCH_STATE_DIR; default: .pr-watch)
+  --state-dir PATH          Local dispatch state (PR_WATCH_STATE_DIR; default: .pr-watch/review-requests)
   --timeout SECONDS         Wait before each new review dispatch, 0–2147483647 (PR_WATCH_REVIEW_TIMEOUT; default: 0)
   --timeout-minutes MINUTES Wait before each new review dispatch in minutes (PR_WATCH_REVIEW_TIMEOUT_MINUTES)
   --jitter SECONDS          Add a random 0–SECONDS delay, 0–32767 (PR_WATCH_REVIEW_JITTER; default: 0)
@@ -47,21 +45,13 @@ Options:
   --interval-minutes MINUTES Poll interval when watching in minutes (PR_WATCH_INTERVAL_MINUTES)
   -h, --help                Show this help
 
-Use `task state:clear` to allow all currently matching PRs to be dispatched again.
+Use `task review-requests:state:clear` to allow all currently matching PRs to be dispatched again.
 """
 
 
 def env_default(name: str, default: str = "") -> str:
     """Implement Bash's ${VAR:-default} expansion."""
     return os.environ.get(name) or default
-
-
-def timestamp() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def compact_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def parse_args(argv: list[str]) -> dict[str, object] | None:
@@ -77,7 +67,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "hook": env_default("PR_WATCH_HOOK"),
         "provider": env_default("PR_WATCH_PROVIDER", "codex"),
         "target": env_default("PR_WATCH_TARGET"),
-        "state_dir": env_default("PR_WATCH_STATE_DIR", os.path.join(env_default("GC_CITY", os.getcwd()), ".pr-watch")),
+        "state_dir": env_default("PR_WATCH_STATE_DIR", os.path.join(env_default("GC_CITY", os.getcwd()), ".pr-watch", "review-requests")),
         "timeout_seconds": env_default("PR_WATCH_REVIEW_TIMEOUT"),
         "timeout_minutes": env_default("PR_WATCH_REVIEW_TIMEOUT_MINUTES"),
         "jitter_seconds": env_default("PR_WATCH_REVIEW_JITTER"),
@@ -232,95 +222,18 @@ def parse_interval(minutes: object, seconds: object) -> int:
     return result
 
 
-class Watcher:
+class ReviewRequestWatcher(PollingWatcher):
     def __init__(self, config: dict[str, object]):
-        self.config = config
+        super().__init__(
+            config,
+            watcher_type="review-request",
+            event_namespace="review",
+            identity_file="dispatched-prs",
+            policy_values=(str(config["instructions"]), str(config["provider"]), str(config["target"])),
+        )
         self.repository = str(config["repository"])
         self.organization = str(config["organization"])
         self.user = str(config["user"])
-        self.state_dir = Path(str(config["state_dir"]))
-        self.state_file = self.state_dir / "dispatched-prs"
-        self.heartbeat_file = self.state_dir / "heartbeat.json"
-        self.events_file = self.state_dir / "events.jsonl"
-        policy_input = "\0".join((str(config["instructions"]), str(config["provider"]), str(config["target"]))).encode()
-        self.policy_hash = hashlib.sha256(policy_input).hexdigest()
-        self.watch_lock = self.state_dir / "watch.lock"
-        self.lock_owner: str | None = None
-
-    def acquire_lock(self) -> None:
-        pid = str(os.getpid())
-        try:
-            os.symlink(pid, self.watch_lock)
-            self.lock_owner = pid
-            return
-        except OSError:
-            pass
-        try:
-            owner = os.readlink(self.watch_lock)
-        except OSError:
-            owner = ""
-        if re.fullmatch(r"[1-9][0-9]*", owner):
-            try:
-                os.kill(int(owner), 0)
-            except OSError:
-                pass
-            else:
-                print(f"Another PR watcher is already using {self.state_dir} (PID {owner}).", file=sys.stderr)
-                raise SystemExit(1)
-        try:
-            os.unlink(self.watch_lock)
-        except OSError:
-            pass
-        try:
-            os.symlink(pid, self.watch_lock)
-        except OSError:
-            print(f"Another PR watcher acquired {self.state_dir} while removing a stale lock.", file=sys.stderr)
-            raise SystemExit(1)
-        self.lock_owner = pid
-
-    def release_lock(self) -> None:
-        if self.lock_owner is None:
-            return
-        try:
-            if self.watch_lock.is_symlink() and os.readlink(self.watch_lock) == self.lock_owner:
-                os.unlink(self.watch_lock)
-        except OSError:
-            pass
-
-    def run_command(self, args: list[str], *, capture: bool = False, quiet: bool = False) -> subprocess.CompletedProcess[str]:
-        try:
-            return subprocess.run(
-                args,
-                text=True,
-                capture_output=capture,
-                stdout=subprocess.DEVNULL if quiet else None,
-                stderr=subprocess.DEVNULL if quiet else None,
-                check=False,
-            )
-        except FileNotFoundError as error:
-            # Match a shell command-not-found status while keeping the caller's
-            # normal failure/heartbeat handling intact.
-            return subprocess.CompletedProcess(args, 127, "", str(error))
-
-    def write_heartbeat(self, status: str, error: str = "") -> None:
-        record = {"timestamp": timestamp(), "status": status,
-                  "scope": {"repo": self.repository, "org": self.organization, "user": self.user},
-                  "error": error or ""}
-        fd, name = tempfile.mkstemp(prefix=".heartbeat.", dir=self.state_dir)
-        try:
-            with os.fdopen(fd, "w") as stream:
-                stream.write(compact_json(record) + "\n")
-            os.replace(name, self.heartbeat_file)
-        finally:
-            try: os.unlink(name)
-            except OSError: pass
-
-    def record_event(self, event: str, pr_url: str, head_oid: str = "", error: str = "") -> None:
-        record = {"timestamp": timestamp(), "event": event, "pr_url": pr_url,
-                  "head_oid": head_oid, "policy_hash": self.policy_hash, "error": error or ""}
-        with self.events_file.open("a") as stream:
-            stream.write(compact_json(record) + "\n")
-        self.run_command(["gc", "event", "emit", f"review.{event}", "--subject", pr_url, "--payload", compact_json(record)], quiet=True)
 
     def search_args(self) -> list[str]:
         args = ["gh", "search", "prs", "--state", "open", "--json", "url", "--jq", ".[].url", "--limit", str(self.config["limit"])]
@@ -336,26 +249,6 @@ class Watcher:
             args += ["--", str(self.config["search_query"])]
         return args
 
-    def already_dispatched(self, pr_url: str, head_oid: str) -> bool:
-        key = f"{pr_url}\t{head_oid}\t{self.policy_hash}"
-        try:
-            if any(line.rstrip("\n") == key for line in self.state_file.open()):
-                return True
-        except FileNotFoundError:
-            pass
-        dispatches = self.state_dir / "dispatches.jsonl"
-        try:
-            for line in dispatches.open():
-                try:
-                    item = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if item.get("pr_url") == pr_url and item.get("head_oid") == head_oid and item.get("policy_hash") == self.policy_hash:
-                    return True
-        except FileNotFoundError:
-            pass
-        return False
-
     def wait_before_dispatch(self) -> int:
         delay = cast(int, self.config["timeout"])
         jitter = cast(int, self.config["jitter"])
@@ -367,10 +260,6 @@ class Watcher:
             if result.returncode:
                 raise subprocess.CalledProcessError(result.returncode, ["sleep", str(delay)])
         return delay
-
-    def gh_text(self, args: list[str]) -> tuple[bool, str, str]:
-        result = self.run_command(args, capture=True)
-        return result.returncode == 0, result.stdout.rstrip("\n"), result.stderr
 
     def dispatch_once(self) -> bool:
         search_args = self.search_args()
@@ -417,33 +306,15 @@ class Watcher:
             if result.returncode:
                 self.write_heartbeat("failure", f"Review dispatch failed for {pr_url}")
                 return False
-            with self.state_file.open("a") as stream:
-                stream.write(f"{pr_url}\t{head_oid}\t{self.policy_hash}\n")
+            self.mark_dispatched(pr_url, head_oid)
         self.write_heartbeat("success")
         return True
-
-    def run(self) -> int:
-        self.state_dir.mkdir(parents=True, exist_ok=True)
-        self.acquire_lock()
-        self.state_file.touch()
-        try:
-            if str(self.config["watch"]) != "1":
-                return 0 if self.dispatch_once() else 1
-            while True:
-                if not self.dispatch_once():
-                    print(f"PR watch poll failed; retrying in {self.config['interval']} seconds.", file=sys.stderr)
-                result = self.run_command(["sleep", str(self.config["interval"])])
-                if result.returncode:
-                    return result.returncode
-        finally:
-            self.release_lock()
-
 
 def main(argv: list[str]) -> int:
     try:
         config = parse_args(argv)
         assert config is not None
-        return Watcher(config).run()
+        return ReviewRequestWatcher(config).run()
     except subprocess.CalledProcessError as error:
         return error.returncode or 1
     except KeyboardInterrupt:

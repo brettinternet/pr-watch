@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Show review-requested PR and local watcher status."""
+"""Show review-requested PR and review-request watcher status."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ DETAIL_FIELDS = (
 
 def usage() -> str:
     return (
-        "Usage: scripts/status.sh (--repo OWNER/REPO | --org ORG | --user USER) "
+        "Usage: scripts/status-review-requests.sh (--repo OWNER/REPO | --org ORG | --user USER) "
         "[--review-requested USER | --no-review-requested] [--search-query QUERY] "
         "[--state-dir PATH] [--stale-after SECONDS] [--json]\n"
         "Show review-requested PR pipeline and merge-readiness status."
@@ -189,7 +189,7 @@ def main(argv: list[str]) -> int:
         review_requested = ""
     search_query = args.search_query if args.search_query is not None else env.get("PR_WATCH_SEARCH_QUERY", "")
     default_state = env.get("GC_CITY") or os.getcwd()
-    state_dir = Path(args.state_dir if args.state_dir is not None else env.get("PR_WATCH_STATE_DIR") or (Path(default_state) / ".pr-watch"))
+    state_dir = Path(args.state_dir if args.state_dir is not None else env.get("PR_WATCH_STATE_DIR") or (Path(default_state) / ".pr-watch" / "review-requests"))
     stale_after_value = args.stale_after if args.stale_after is not None else (env.get("PR_WATCH_HEARTBEAT_STALE_AFTER") or "900")
 
     scopes = [value for value in (repository, organization, user) if value]
@@ -329,13 +329,13 @@ def main(argv: list[str]) -> int:
         readiness_state, readiness_reason = readiness(details, detail_error)
         prs.append({**details, "url": pr_url, "review_requested": requested, "review_state": review_state, "readiness": {"state": readiness_state, "reason": readiness_reason}, "dispatch": dispatch, "probe": {"ok": not bool(detail_error), "error": detail_error}})
 
-    result = {"generated_at": utc_timestamp(), "scope": {"repo": repository, "org": organization, "user": user}, "pull_requests": prs, "github": {"ok": github_ok, "viewer": viewer_login, "error": github_error or ""}, "watcher": {"heartbeat": heartbeat, "status": heartbeat_status, "stale": heartbeat_stale, "search_error": search_error or ""}, "gas_city": {"ok": gc_ok, "status": gc_status, "error": gc_error or "", "sessions": {"ok": gc_sessions_ok, "data": gc_sessions, "error": gc_sessions_error or ""}}}
+    result = {"generated_at": utc_timestamp(), "scope": {"repo": repository, "org": organization, "user": user}, "pull_requests": prs, "github": {"ok": github_ok, "viewer": viewer_login, "error": github_error or ""}, "review_request_watcher": {"heartbeat": heartbeat, "status": heartbeat_status, "stale": heartbeat_stale, "search_error": search_error or ""}, "gas_city": {"ok": gc_ok, "status": gc_status, "error": gc_error or "", "sessions": {"ok": gc_sessions_ok, "data": gc_sessions, "error": gc_sessions_error or ""}}}
     if args.json_output:
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     else:
         for pr in prs:
             print(f"{pr.get('url', '')}\t{pr.get('review_state', '')}\t{pr.get('readiness', {}).get('state', '')}:{pr.get('readiness', {}).get('reason', '')}")
-        print(f"watcher\t{heartbeat_status}{' (stale)' if heartbeat_stale else ''}\tgas-city={'ok' if gc_ok else 'degraded'}")
+        print(f"review-request-watcher\t{heartbeat_status}{' (stale)' if heartbeat_stale else ''}\tgas-city={'ok' if gc_ok else 'degraded'}")
     return 0
 
 

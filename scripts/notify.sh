@@ -41,7 +41,7 @@ if [[ -z $event || -z $pr_url ]]; then
 fi
 
 mkdir -p "$state_dir"
-if [[ $event == reviewed ]]; then
+if [[ $event == reviewed || $event == babysit-ready || $event == babysit-blocked ]]; then
   if [[ -z $head_oid ]] && command -v gh >/dev/null 2>&1; then
     head_oid=$(gh pr view "$pr_url" --json headRefOid --jq .headRefOid 2>/dev/null || true)
   fi
@@ -52,6 +52,8 @@ if [[ $event == reviewed ]]; then
 fi
 if [[ $event == reviewed ]] && command -v gc >/dev/null 2>&1; then
   gc event emit "review.$event" --subject "$pr_url" --payload "$event_record" >/dev/null 2>&1 || true
+elif [[ $event == babysit-ready || $event == babysit-blocked ]] && command -v gc >/dev/null 2>&1; then
+  gc event emit "babysit.${event#babysit-}" --subject "$pr_url" --payload "$event_record" >/dev/null 2>&1 || true
 fi
 
 if [[ -z $hook ]]; then

@@ -23,6 +23,10 @@ default = "codex"
 description = "Optional absolute executable path for post-review notifications"
 default = ""
 
+[vars.state_dir]
+description = "Absolute local directory for review lifecycle evidence"
+default = ".pr-watch/review-requests"
+
 [[steps]]
 id = "review"
 title = "Review {{pr_url}}"
@@ -35,7 +39,8 @@ Additional review criteria:
 {{review_instructions}}
 
 After posting the review, use the notification helper at
-`$GC_CITY/scripts/notify.sh` with the `reviewed` event. The notification-hook
+`$GC_CITY/scripts/notify.sh` with the `reviewed` event and `--state-dir
+{{state_dir}}`. The notification-hook
 value below is data, not shell code; pass it as one argument to the helper and
 never execute it directly.
 

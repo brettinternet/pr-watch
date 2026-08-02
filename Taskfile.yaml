@@ -37,33 +37,58 @@ tasks:
       - gc lint .
       - gc config show >/dev/null
 
-  review:
-    desc: Dispatch one PR review (task review -- --pr URL)
+  review-requests:dispatch:
+    desc: Dispatch one PR review (task review-requests:dispatch -- --pr URL)
     deps: [city:start]
     cmd: ./scripts/dispatch-review.sh {{.CLI_ARGS}}
 
-  watch:once:
+  review-requests:once:
     desc: Dispatch reviews for currently requested PRs
     deps: [city:start]
-    cmd: ./scripts/watch-prs.sh {{.CLI_ARGS}}
+    cmd: ./scripts/watch-review-requests.sh {{.CLI_ARGS}}
 
-  watch:
-    desc: Poll and dispatch reviews (task watch -- --repo OWNER/REPO)
+  review-requests:watch:
+    desc: Watch and dispatch requested reviews
     deps: [city:start]
-    cmd: ./scripts/watch-prs.sh --watch {{.CLI_ARGS}}
+    cmd: ./scripts/watch-review-requests.sh --watch {{.CLI_ARGS}}
 
-  status:
-    desc: Show review and runner status (task status -- --repo OWNER/REPO --json)
-    cmd: ./scripts/status.sh {{.CLI_ARGS}}
+  review-requests:status:
+    desc: Show requested-review and runner status
+    cmd: ./scripts/status-review-requests.sh {{.CLI_ARGS}}
+
+  babysit:dispatch:
+    desc: Dispatch one owned-PR babysitter
+    deps: [city:start]
+    cmd: ./scripts/dispatch-babysit.sh {{.CLI_ARGS}}
+
+  babysit:once:
+    desc: Dispatch babysitters for the authenticated user's open PRs
+    deps: [city:start]
+    cmd: ./scripts/watch-owned-prs.sh {{.CLI_ARGS}}
+
+  babysit:watch:
+    desc: Watch and dispatch babysitters for owned PRs
+    deps: [city:start]
+    cmd: ./scripts/watch-owned-prs.sh --watch {{.CLI_ARGS}}
 
   notify:
     desc: Run a notification hook (task notify -- --event EVENT --pr URL --hook PATH)
     cmd: ./scripts/notify.sh {{.CLI_ARGS}}
 
   state:clear:
-    desc: Clear local PR dispatch state
+    desc: Clear all local PR Watch state
     cmds:
       - test ! -e .pr-watch || trash .pr-watch
+
+  review-requests:state:clear:
+    desc: Clear review-request watcher state
+    cmds:
+      - test ! -e .pr-watch/review-requests || trash .pr-watch/review-requests
+
+  babysit:state:clear:
+    desc: Clear owned-PR babysitter state
+    cmds:
+      - test ! -e .pr-watch/owned-prs || trash .pr-watch/owned-prs
 
   format:
     desc: Format project files with Prettier

@@ -31,7 +31,7 @@ Options:
   --hook PATH              Executable notification hook (PR_WATCH_HOOK)
   --provider NAME          claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT           Override the selected provider's reviewer agent (PR_WATCH_TARGET)
-  --state-dir PATH         Local event state (PR_WATCH_STATE_DIR; default: .pr-watch)
+  --state-dir PATH         Local event state (default: .pr-watch/review-requests)
   --head-oid OID           Head revision for durable dispatch evidence
   -h, --help               Show this help
 
@@ -59,7 +59,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "target": os.environ.get("PR_WATCH_TARGET", ""),
         "state_dir": env_or(
             "PR_WATCH_STATE_DIR",
-            os.path.join(os.environ.get("GC_CITY") or working_dir, ".pr-watch"),
+            os.path.join(os.environ.get("GC_CITY") or working_dir, ".pr-watch", "review-requests"),
         ),
         "head_oid": os.environ.get("PR_WATCH_HEAD_OID", ""),
     }
@@ -260,6 +260,8 @@ def main(argv: list[str]) -> int:
         f"provider={provider}",
         "--var",
         f"notification_hook={hook}",
+        "--var",
+        f"state_dir={state_dir_arg}",
     ]
     try:
         dispatch = subprocess.run(

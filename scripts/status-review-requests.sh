@@ -5,4 +5,4 @@ python=$(mise which python)
 uv=$(mise exec uv -- command -v uv)
 exec "$uv" run --no-config --no-env-file --no-python-downloads \
   --python "$python" python \
-  "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/status.py" "$@"
+  "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/status_review_requests.py" "$@"

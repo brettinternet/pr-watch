@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Discover the authenticated user's open PRs and dispatch one babysitter each."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+from watch_review_requests import env_default, parse_interval
+from watcher_runtime import PollingWatcher
+
+
+USAGE = """Usage: scripts/watch-owned-prs.sh (--repo OWNER/REPO | --org ORG | --user USER) [options]
+
+Finds open pull requests authored by the authenticated GitHub user and
+dispatches one long-lived babysitter per PR and babysitting policy.
+
+Scope (exactly one required):
+  --repo OWNER/REPO          One repository (PR_WATCH_REPOSITORY)
+  --org ORG                  Repositories owned by an organization (PR_WATCH_ORGANIZATION)
+  --user USER                Repositories owned by a user (PR_WATCH_USER)
+
+Options:
+  --reviewer USER            Reviewer to request and await (PR_WATCH_BABYSIT_REVIEWER)
+  --search-query QUERY       Additional GitHub search query (PR_WATCH_BABYSIT_SEARCH_QUERY)
+  --instructions TEXT        Additional babysitting instructions (PR_WATCH_BABYSIT_INSTRUCTIONS)
+  --instructions-file PATH   Read additional instructions from a file
+  --hook PATH                Executable notification hook (PR_WATCH_HOOK)
+  --provider NAME            claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
+  --target AGENT             Override the provider's babysitter agent
+  --state-dir PATH           Local state (default: .pr-watch/owned-prs)
+  --watch                    Poll repeatedly
+  --interval SECONDS         Poll interval (default: 300)
+  --interval-minutes MINUTES Poll interval in minutes
+  -h, --help                 Show this help
+
+The babysitter itself keeps working until CI and feedback are clear and, when
+a reviewer is supplied, that exact reviewer approves. It never merges the PR.
+"""
+
+
+def parse_args(argv: list[str]) -> dict[str, object]:
+    env = os.environ
+    config: dict[str, object] = {
+        "repository": env_default("PR_WATCH_REPOSITORY"),
+        "organization": env_default("PR_WATCH_ORGANIZATION"),
+        "user": env_default("PR_WATCH_USER"),
+        "reviewer": env_default("PR_WATCH_BABYSIT_REVIEWER"),
+        "search_query": env.get("PR_WATCH_BABYSIT_SEARCH_QUERY", ""),
+        "instructions": env_default("PR_WATCH_BABYSIT_INSTRUCTIONS"),
+        "instructions_file": env_default("PR_WATCH_BABYSIT_INSTRUCTIONS_FILE"),
+        "hook": env_default("PR_WATCH_HOOK"),
+        "provider": env_default("PR_WATCH_PROVIDER", "codex"),
+        "target": env_default("PR_WATCH_BABYSIT_TARGET"),
+        "state_dir": env_default(
+            "PR_WATCH_BABYSIT_STATE_DIR",
+            os.path.join(env_default("GC_CITY", os.getcwd()), ".pr-watch", "owned-prs"),
+        ),
+        "watch": env_default("PR_WATCH_BABYSIT_WATCH", "0"),
+        "interval_seconds": env_default("PR_WATCH_BABYSIT_INTERVAL"),
+        "interval_minutes": env_default("PR_WATCH_BABYSIT_INTERVAL_MINUTES"),
+    }
+    value_options = {
+        "--repo": "repository",
+        "--org": "organization",
+        "--user": "user",
+        "--reviewer": "reviewer",
+        "--search-query": "search_query",
+        "--instructions": "instructions",
+        "--instructions-file": "instructions_file",
+        "--hook": "hook",
+        "--provider": "provider",
+        "--target": "target",
+        "--state-dir": "state_dir",
+        "--interval": "interval_seconds",
+        "--interval-minutes": "interval_minutes",
+    }
+    index = 0
+    while index < len(argv):
+        option = argv[index]
+        if option in ("-h", "--help"):
+            print(USAGE, end="")
+            raise SystemExit(0)
+        if option == "--watch":
+            config["watch"] = "1"
+            index += 1
+            continue
+        key = value_options.get(option)
+        if key is None:
+            print(f"Unknown option: {option}", file=sys.stderr)
+            print(USAGE, end="", file=sys.stderr)
+            raise SystemExit(2)
+        if index + 1 >= len(argv):
+            print(f"missing value for {option}", file=sys.stderr)
+            raise SystemExit(2)
+        config[key] = argv[index + 1]
+        if option == "--repo":
+            config["organization"] = config["user"] = ""
+        elif option == "--org":
+            config["repository"] = config["user"] = ""
+        elif option == "--user":
+            config["repository"] = config["organization"] = ""
+        elif option == "--instructions":
+            config["instructions_file"] = ""
+        elif option == "--instructions-file":
+            config["instructions"] = ""
+        elif option == "--interval":
+            config["interval_minutes"] = ""
+        elif option == "--interval-minutes":
+            config["interval_seconds"] = ""
+        index += 2
+
+    if config["instructions"] and config["instructions_file"]:
+        print("--instructions and --instructions-file cannot be used together.", file=sys.stderr)
+        raise SystemExit(2)
+    instructions_file = str(config["instructions_file"])
+    if instructions_file:
+        path = Path(instructions_file)
+        if not path.is_file() or not os.access(path, os.R_OK):
+            print(f"Instructions file is not readable: {instructions_file}", file=sys.stderr)
+            raise SystemExit(2)
+        config["instructions"] = path.read_text().rstrip("\n")
+    elif not config["instructions"]:
+        config["instructions"] = "Keep CI green and address valid review feedback with minimal, tested fixes."
+
+    if sum(bool(scope) for scope in (config["repository"], config["organization"], config["user"])) != 1:
+        print("Specify exactly one scope: --repo, --org, or --user.", file=sys.stderr)
+        raise SystemExit(2)
+    provider = str(config["provider"])
+    if provider not in {"claude", "codex", "omp"}:
+        print(f"Unsupported provider: {provider} (expected claude, codex, or omp).", file=sys.stderr)
+        raise SystemExit(2)
+    if not config["target"]:
+        config["target"] = f"babysitter-{provider}"
+    reviewer = str(config["reviewer"])
+    if reviewer.startswith("@"):
+        reviewer = reviewer[1:]
+    if "@" in str(config["reviewer"]) and not reviewer:
+        print("--reviewer must name a GitHub user.", file=sys.stderr)
+        raise SystemExit(2)
+    config["reviewer"] = reviewer
+    config["interval"] = parse_interval(config["interval_minutes"], config["interval_seconds"])
+    hook = str(config["hook"])
+    if hook and not (os.path.isfile(hook) and os.access(hook, os.X_OK)):
+        print(f"Notification hook is not executable: {hook}", file=sys.stderr)
+        raise SystemExit(2)
+    return config
+
+
+class OwnedPRWatcher(PollingWatcher):
+    def __init__(self, config: dict[str, object]):
+        super().__init__(
+            config,
+            watcher_type="owned-prs",
+            event_namespace="babysit",
+            identity_file="babysat-prs",
+            policy_values=(
+                str(config["reviewer"]),
+                str(config["instructions"]),
+                str(config["provider"]),
+                str(config["target"]),
+            ),
+        )
+
+    def search_args(self, viewer: str) -> list[str]:
+        qualifiers = ["is:pr", "is:open", f"author:{viewer}"]
+        if self.config["repository"]:
+            qualifiers.append(f"repo:{self.config['repository']}")
+        elif self.config["organization"]:
+            qualifiers.append(f"org:{self.config['organization']}")
+        else:
+            qualifiers.append(f"user:{self.config['user']}")
+        if self.config["search_query"]:
+            qualifiers.append(str(self.config["search_query"]))
+        query = """query($endCursor:String,$searchQuery:String!){
+  search(query:$searchQuery,type:ISSUE,first:100,after:$endCursor){
+    nodes{... on PullRequest{url}}
+    pageInfo{hasNextPage endCursor}
+  }
+}"""
+        args = [
+            "gh",
+            "api",
+            "graphql",
+            "--paginate",
+            "-f",
+            f"query={query}",
+            "-f",
+            f"searchQuery={' '.join(qualifiers)}",
+            "--jq",
+            ".data.search.nodes[].url",
+        ]
+        return args
+
+    @staticmethod
+    def candidate_error(details: dict[str, object], viewer: str) -> str:
+        author = details.get("author")
+        login = author.get("login") if isinstance(author, dict) else None
+        if details.get("state") != "OPEN" or login != viewer:
+            return "PR is not an open PR by the authenticated user"
+        head_repository = details.get("headRepository")
+        if not isinstance(head_repository, dict) or not head_repository.get("nameWithOwner"):
+            return "PR head repository is unavailable"
+        if not details.get("headRefName") or not details.get("headRefOid"):
+            return "PR head ref is unavailable"
+        return ""
+
+    def dispatch_once(self) -> bool:
+        ok, viewer, error = self.gh_text(["gh", "api", "user", "--jq", ".login"])
+        if not ok or not viewer:
+            message = error or "GitHub returned an empty authenticated-user login"
+            self.write_heartbeat("failure", message)
+            self.record_event("failed", "", error=message)
+            return False
+        ok, urls, error = self.gh_text(self.search_args(viewer))
+        if not ok:
+            self.write_heartbeat("failure", error)
+            self.record_event("failed", "", error=error)
+            return False
+        for pr_url in urls.splitlines():
+            if not pr_url or self.already_dispatched(pr_url):
+                continue
+            fields = "number,state,url,headRefOid,headRefName,headRepository,author,isDraft"
+            ok, raw, error = self.gh_text(["gh", "pr", "view", pr_url, "--json", fields])
+            if not ok:
+                self.record_event("failed", pr_url, error=error)
+                continue
+            try:
+                details = json.loads(raw)
+            except json.JSONDecodeError:
+                self.record_event("failed", pr_url, error="GitHub returned invalid PR detail JSON")
+                continue
+            candidate_error = self.candidate_error(details, viewer)
+            if candidate_error:
+                event = "skipped" if "authenticated user" in candidate_error else "blocked"
+                self.record_event(event, pr_url, str(details.get("headRefOid") or ""), candidate_error)
+                continue
+            head_oid = str(details.get("headRefOid") or "")
+            self.record_event("discovered", pr_url, head_oid)
+            args = [
+                "--pr", pr_url,
+                "--reviewer", str(self.config["reviewer"]),
+                "--instructions", str(self.config["instructions"]),
+                "--provider", str(self.config["provider"]),
+                "--target", str(self.config["target"]),
+                "--state-dir", str(self.state_dir),
+                "--head-oid", head_oid,
+            ]
+            if self.config["hook"]:
+                args += ["--hook", str(self.config["hook"])]
+            city = env_default("GC_CITY", os.getcwd())
+            result = self.run_command([os.path.join(city, "scripts", "dispatch-babysit.sh")] + args)
+            if result.returncode:
+                self.write_heartbeat("failure", f"Babysitter dispatch failed for {pr_url}")
+                return False
+            self.mark_dispatched(pr_url)
+        self.write_heartbeat("success")
+        return True
+
+def main(argv: list[str]) -> int:
+    try:
+        return OwnedPRWatcher(parse_args(argv)).run()
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

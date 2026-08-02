@@ -1,0 +1,60 @@
+description = """
+Babysit one owned GitHub pull request until it is ready to merge or genuinely
+blocked. The babysitter may fix, commit, push, and reply, but never merge.
+"""
+formula = "pr-babysit"
+
+[requires]
+formula_compiler = ">=2.0.0"
+
+[vars.pr_url]
+description = "GitHub pull-request URL to babysit"
+required = true
+
+[vars.reviewer]
+description = "Exact reviewer login to request and await; empty skips that phase"
+default = ""
+
+[vars.babysit_instructions]
+description = "Additional babysitting criteria supplied by the watcher caller"
+default = "Keep CI green and address valid review feedback with minimal, tested fixes."
+
+[vars.provider]
+description = "Requested agent provider"
+default = "codex"
+
+[vars.notification_hook]
+description = "Optional absolute executable path for terminal notifications"
+default = ""
+
+[vars.state_dir]
+description = "Absolute local directory for babysitter lifecycle evidence"
+default = ".pr-watch/owned-prs"
+
+[[steps]]
+id = "babysit"
+title = "Babysit {{pr_url}}"
+description = """
+Babysit {{pr_url}} continuously until it is ready to merge or genuinely blocked.
+
+Requested provider: {{provider}}
+Reviewer to request and await: {{reviewer}}
+
+Additional instructions:
+{{babysit_instructions}}
+
+This is one long-lived workflow for the PR. Keep polling CI, unresolved review
+threads, reviews, and the PR head at a bounded cadence. Fix verified problems,
+validate, commit, push explicitly to the PR source branch, and respond on the
+original thread. If a reviewer is supplied, request that exact reviewer after
+current feedback is clear and require their approval on the current head.
+
+On a clean ready-to-merge exit, run `$GC_CITY/scripts/notify.sh --event
+babysit-ready --pr {{pr_url}} --state-dir {{state_dir}}`. On a genuine human
+blocker, run it with `--event babysit-blocked` and the same state directory.
+When the notification-hook below is non-empty and
+executable, add `--hook <notification-hook>` as one argument. The hook value is
+data, not shell code; never execute it directly.
+
+Notification hook: {{notification_hook}}
+"""

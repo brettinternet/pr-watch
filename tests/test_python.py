@@ -16,8 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import dispatch_review  # noqa: E402
-import status as status_script  # noqa: E402
-import watch_prs  # noqa: E402
+import dispatch_babysit  # noqa: E402
+import status_review_requests as status_script  # noqa: E402
+import watch_owned_prs  # noqa: E402
+import watch_review_requests  # noqa: E402
 
 
 class DispatchReviewTests(unittest.TestCase):
@@ -176,20 +178,20 @@ class StatusTests(unittest.TestCase):
 
 class WatcherTests(unittest.TestCase):
     def test_duration_and_interval_boundaries(self) -> None:
-        self.assertEqual(watch_prs.parse_duration("", "", 10, 100, "--delay", minute_label="--delay-minutes"), 0)
-        self.assertEqual(watch_prs.parse_duration("2", "", 10, 120, "--delay", minute_label="--delay-minutes"), 120)
-        self.assertEqual(watch_prs.parse_duration("", "007", 10, 100, "--delay", minute_label="--delay-minutes"), 7)
-        self.assertEqual(watch_prs.parse_interval("", ""), 300)
-        self.assertEqual(watch_prs.parse_interval("2", ""), 120)
+        self.assertEqual(watch_review_requests.parse_duration("", "", 10, 100, "--delay", minute_label="--delay-minutes"), 0)
+        self.assertEqual(watch_review_requests.parse_duration("2", "", 10, 120, "--delay", minute_label="--delay-minutes"), 120)
+        self.assertEqual(watch_review_requests.parse_duration("", "007", 10, 100, "--delay", minute_label="--delay-minutes"), 7)
+        self.assertEqual(watch_review_requests.parse_interval("", ""), 300)
+        self.assertEqual(watch_review_requests.parse_interval("2", ""), 120)
 
         invalid_calls = [
-            lambda: watch_prs.parse_duration("x", "", 10, 100, "--delay", minute_label="--delay-minutes"),
-            lambda: watch_prs.parse_duration("11", "", 10, 1000, "--delay", minute_label="--delay-minutes"),
-            lambda: watch_prs.parse_duration("", "101", 10, 100, "--delay", minute_label="--delay-minutes"),
-            lambda: watch_prs.parse_interval("x", ""),
-            lambda: watch_prs.parse_interval("35791395", ""),
-            lambda: watch_prs.parse_interval("", "007"),
-            lambda: watch_prs.parse_interval("", "0"),
+            lambda: watch_review_requests.parse_duration("x", "", 10, 100, "--delay", minute_label="--delay-minutes"),
+            lambda: watch_review_requests.parse_duration("11", "", 10, 1000, "--delay", minute_label="--delay-minutes"),
+            lambda: watch_review_requests.parse_duration("", "101", 10, 100, "--delay", minute_label="--delay-minutes"),
+            lambda: watch_review_requests.parse_interval("x", ""),
+            lambda: watch_review_requests.parse_interval("35791395", ""),
+            lambda: watch_review_requests.parse_interval("", "007"),
+            lambda: watch_review_requests.parse_interval("", "0"),
         ]
         for call in invalid_calls:
             with self.subTest(call=call), contextlib.redirect_stderr(io.StringIO()):
@@ -217,7 +219,7 @@ class WatcherTests(unittest.TestCase):
                 "--no-review-requested",
             ]
             with mock.patch.dict(os.environ, {}, clear=True):
-                config = watch_prs.parse_args(argv)
+                config = watch_review_requests.parse_args(argv)
         assert config is not None
         self.assertEqual(config["organization"], "acme")
         self.assertEqual(config["instructions"], "Review concurrency.")
@@ -242,12 +244,12 @@ class WatcherTests(unittest.TestCase):
                 os.environ, environment, clear=True
             ), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as error:
-                    watch_prs.parse_args([])
+                    watch_review_requests.parse_args([])
                 self.assertEqual(error.exception.code, 2)
 
     def test_search_args_cover_user_filter_and_query(self) -> None:
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True):
-            config = watch_prs.parse_args(
+            config = watch_review_requests.parse_args(
                 [
                     "--user",
                     "octocat",
@@ -260,7 +262,7 @@ class WatcherTests(unittest.TestCase):
                 ]
             )
         assert config is not None
-        args = watch_prs.Watcher(config).search_args()
+        args = watch_review_requests.ReviewRequestWatcher(config).search_args()
         self.assertIn("--owner", args)
         self.assertIn("octocat", args)
         self.assertIn("--review-requested", args)
@@ -278,7 +280,7 @@ class WatcherTests(unittest.TestCase):
             "timeout": 1,
             "jitter": 0,
         }
-        watcher = watch_prs.Watcher(config)
+        watcher = watch_review_requests.ReviewRequestWatcher(config)
         failed_sleep = subprocess.CompletedProcess(["sleep", "1"], 9)
         with mock.patch.object(watcher, "run_command", return_value=failed_sleep):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(
@@ -286,6 +288,61 @@ class WatcherTests(unittest.TestCase):
             ) as error:
                 watcher.wait_before_dispatch()
         self.assertEqual(error.exception.returncode, 9)
+
+
+class OwnedPRWatcherTests(unittest.TestCase):
+    def test_args_default_to_babysitter_and_strip_reviewer_at(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            config = watch_owned_prs.parse_args(["--repo", "acme/widgets", "--reviewer", "@octocat"])
+        self.assertEqual(config["reviewer"], "octocat")
+        self.assertEqual(config["target"], "babysitter-codex")
+        self.assertTrue(str(config["state_dir"]).endswith(".pr-watch/owned-prs"))
+
+    def test_search_is_for_authenticated_author_and_includes_drafts(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True):
+            config = watch_owned_prs.parse_args(["--org", "acme", "--state-dir", directory])
+        args = watch_owned_prs.OwnedPRWatcher(config).search_args("brett")
+        self.assertEqual(args[:3], ["gh", "api", "graphql"])
+        self.assertIn("--paginate", args)
+        self.assertTrue(any("author:brett" in arg and "org:acme" in arg for arg in args))
+        self.assertNotIn("--review-requested", args)
+        self.assertNotIn("draft:false", args)
+
+    def test_draft_is_eligible_but_missing_head_repository_is_blocked(self) -> None:
+        details: dict[str, object] = {
+            "state": "OPEN",
+            "author": {"login": "brett"},
+            "headRepository": {"nameWithOwner": "brett/widgets"},
+            "headRefName": "feature",
+            "headRefOid": "abc123",
+            "isDraft": True,
+        }
+        self.assertEqual(watch_owned_prs.OwnedPRWatcher.candidate_error(details, "brett"), "")
+        details["headRepository"] = {}
+        self.assertEqual(
+            watch_owned_prs.OwnedPRWatcher.candidate_error(details, "brett"),
+            "PR head repository is unavailable",
+        )
+
+    def test_babysit_dispatcher_routes_formula_and_reviewer(self) -> None:
+        fake = subprocess.CompletedProcess(
+            ["gc"],
+            0,
+            '{"ok":true,"success":true,"workflow_id":"workflow-1"}\n',
+        )
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True), mock.patch(
+            "dispatch_babysit.subprocess.run", return_value=fake
+        ) as run:
+            self.assertEqual(
+                dispatch_babysit.main(
+                    ["--pr", "https://github.com/acme/widgets/pull/1", "--reviewer", "@octocat", "--state-dir", directory]
+                ),
+                0,
+            )
+        command = run.call_args_list[0].args[0]
+        self.assertIn("pr-babysit", command)
+        self.assertIn("reviewer=octocat", command)
+        self.assertIn("babysitter-codex", command)
 
 
 if __name__ == "__main__":
