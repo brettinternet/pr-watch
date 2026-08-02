@@ -42,14 +42,14 @@ if ((scope_count > 1)); then
 fi
 
 case ${1:-} in
-  review-requests)
+  review)
     exec "$city_root/scripts/watch-review-requests.sh"
     ;;
   owned-prs)
     exec "$city_root/scripts/watch-owned-prs.sh"
     ;;
   *)
-    printf 'Usage: %s {review-requests|owned-prs}\n' "$0" >&2
+    printf 'Usage: %s {review|owned-prs}\n' "$0" >&2
     exit 2
     ;;
 esac

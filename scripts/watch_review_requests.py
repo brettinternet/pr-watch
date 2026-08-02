@@ -42,7 +42,7 @@ Options:
   --limit NUMBER            Maximum PRs per poll (PR_WATCH_LIMIT; default: 30)
   -h, --help                Show this help
 
-Use `task review-requests:state:clear` to allow all currently matching PRs to be dispatched again.
+Use `task review:state:clear` to allow all currently matching PRs to be dispatched again.
 """
 
 

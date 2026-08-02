@@ -41,7 +41,7 @@ mise trust
 mise install
 task init
 gh auth login
-task review-requests:once
+task review:once
 ```
 
 `task init` creates any missing local Gas City and Beads state. Once `task` is available, `:once` and `:dispatch` accept explicit CLI arguments. The `:watch` tasks load persistent scope and behavior from `.env`, start Gas City, manually trigger the matching cooldown order once, and return; Gas City owns the five-minute recurrence. Use `task city:start` and `task city:stop` when you want to manage the supervisor explicitly.
@@ -60,7 +60,7 @@ Omit `--reviewer` to clear current CI and feedback without requesting or waiting
 ### Dispatch everything currently requested in one repository
 
 ```sh
-task review-requests:once -- --repo OWNER/REPOSITORY
+task review:once -- --repo OWNER/REPOSITORY
 ```
 
 The command returns after it discovers and dispatches every eligible PR returned by the poll, up to `--limit` (`30` by default).
@@ -69,18 +69,18 @@ The command returns after it discovers and dispatches every eligible PR returned
 
 ```sh
 printf 'PR_WATCH_ORGANIZATION=ORGANIZATION\n' >> .env
-task review-requests:watch
+task review:watch
 ```
 
 The command triggers one discovery immediately and returns. Gas City runs both discovery orders every five minutes while the city is running. A failed run is recorded in order history and retried on a later cooldown.
 
-Inspect recurrence with `gc order show review-requests-discovery`, `gc order history review-requests-discovery`, and `gc order run review-requests-discovery`. The per-state-directory lock still prevents overlap with manual `:once` runs.
+Inspect recurrence with `gc order show review-discovery`, `gc order history review-discovery`, and `gc order run review-discovery`. The per-state-directory lock still prevents overlap with manual `:once` runs.
 
 ### Watch repositories owned by a user
 
 ```sh
 printf 'PR_WATCH_USER=USER\n' >> .env
-task review-requests:watch
+task review:watch
 ```
 
 `--limit` is the maximum number of matching PRs considered during one poll; the default is `30`.
@@ -90,28 +90,28 @@ task review-requests:watch
 The default filter is `--review-requested @me`. Use a specific user or team, or explicitly remove the filter:
 
 ```sh
-task review-requests:once -- --repo OWNER/REPOSITORY --review-requested USER_OR_TEAM
-task review-requests:once -- --repo OWNER/REPOSITORY --no-review-requested
+task review:once -- --repo OWNER/REPOSITORY --review-requested USER_OR_TEAM
+task review:once -- --repo OWNER/REPOSITORY --no-review-requested
 ```
 
-The equivalent environment variable is `PR_WATCH_REVIEW_REQUESTED` and defaults to `@me`. Set it to an empty value to watch all matching open PRs in the selected scope. The same setting applies to `task review-requests:status`.
+The equivalent environment variable is `PR_WATCH_REVIEW_REQUESTED` and defaults to `@me`. Set it to an empty value to watch all matching open PRs in the selected scope. The same setting applies to `task review:status`.
 
 ### Add GitHub search qualifiers
 
 Use `--search-query` or `PR_WATCH_SEARCH_QUERY` for additional GitHub search syntax:
 
 ```sh
-task review-requests:once -- \
+task review:once -- \
   --repo OWNER/REPOSITORY \
   --search-query 'created:>=2026-08-01T00:00:00-06:00 draft:false'
 ```
 
-The query is an additional constraint; the watcher still enforces open state, the configured review-requested filter, and the selected scope. The same query applies to delayed revalidation and `task review-requests:status`.
+The query is an additional constraint; the watcher still enforces open state, the configured review-requested filter, and the selected scope. The same query applies to delayed revalidation and `task review:status`.
 
 ### Dispatch one PR directly
 
 ```sh
-task review-requests:dispatch -- --pr https://github.com/OWNER/REPOSITORY/pull/123
+task review:dispatch -- --pr https://github.com/OWNER/REPOSITORY/pull/123
 ```
 
 Direct dispatch is useful for testing or reviewing a PR that is not currently returned by the review-request search.
@@ -119,7 +119,7 @@ Direct dispatch is useful for testing or reviewing a PR that is not currently re
 Add one-off review criteria or select another provider without changing the running watcher:
 
 ```sh
-task review-requests:dispatch -- \
+task review:dispatch -- \
   --pr https://github.com/OWNER/REPOSITORY/pull/123 \
   --provider codex \
   --instructions 'Focus on authorization boundaries and rollback safety.'
@@ -164,14 +164,14 @@ gc sling reviewer-codex BEAD_ID \
   --var provider=codex
 ```
 
-This bypasses `.pr-watch` dispatch and lifecycle recording, so watcher status and deduplication can be incomplete and the watcher may dispatch the PR again. Prefer `task review-requests:dispatch` for on-demand reviews. A dashboard integration should invoke that same direct-dispatch path rather than only creating a bead.
+This bypasses `.pr-watch` dispatch and lifecycle recording, so watcher status and deduplication can be incomplete and the watcher may dispatch the PR again. Prefer `task review:dispatch` for on-demand reviews. A dashboard integration should invoke that same direct-dispatch path rather than only creating a bead.
 
 ### Select a reviewer provider
 
 ```sh
-task review-requests:once -- --repo OWNER/REPOSITORY --provider codex
-task review-requests:once -- --repo OWNER/REPOSITORY --provider claude
-task review-requests:once -- --repo OWNER/REPOSITORY --provider omp
+task review:once -- --repo OWNER/REPOSITORY --provider codex
+task review:once -- --repo OWNER/REPOSITORY --provider claude
+task review:once -- --repo OWNER/REPOSITORY --provider omp
 ```
 
 Codex is the default. Authenticate the selected provider before running the watcher. To route to a non-default Gas City agent, add `--target AGENT`.
@@ -179,7 +179,7 @@ Codex is the default. Authenticate the selected provider before running the watc
 ### Add review criteria
 
 ```sh
-task review-requests:once -- \
+task review:once -- \
   --repo OWNER/REPOSITORY \
   --instructions 'Prioritize authorization boundaries, migrations, and rollback safety.'
 ```
@@ -189,7 +189,7 @@ The criteria are included in the dispatch identity. Changing them causes the sam
 ### Delay reviews
 
 ```sh
-task review-requests:once -- \
+task review:once -- \
   --repo OWNER/REPOSITORY \
   --timeout-minutes 60 \
   --jitter-minutes 30
@@ -202,28 +202,28 @@ This waits 60–90 minutes before the one-shot dispatch. After waiting, the watc
 Human-readable status:
 
 ```sh
-task review-requests:status -- --repo OWNER/REPOSITORY
+task review:status -- --repo OWNER/REPOSITORY
 ```
 
 Machine-readable status:
 
 ```sh
-task review-requests:status -- --repo OWNER/REPOSITORY --json | jq .
+task review:status -- --repo OWNER/REPOSITORY --json | jq .
 ```
 
 Useful JSON queries:
 
 ```sh
 # Reviews ready to dispatch
-task review-requests:status -- --repo OWNER/REPOSITORY --json |
+task review:status -- --repo OWNER/REPOSITORY --json |
   jq '.github.ok as $github_ok | .pull_requests[] | select($github_ok and .review_requested == true and .review_state == "available") | {url, readiness}'
 
 # PRs whose merge readiness is blocked
-task review-requests:status -- --repo OWNER/REPOSITORY --json |
+task review:status -- --repo OWNER/REPOSITORY --json |
   jq '.pull_requests[] | select(.readiness.state == "blocked") | {url, reason: .readiness.reason}'
 
 # Gas City runner sessions
-task review-requests:status -- --repo OWNER/REPOSITORY --json |
+task review:status -- --repo OWNER/REPOSITORY --json |
   jq '.gas_city.sessions'
 ```
 
@@ -235,7 +235,7 @@ Run status on the watcher host over SSH so GitHub and provider credentials remai
 
 ```sh
 ssh WATCHER_HOST \
-  'cd /path/to/pr-watch && task review-requests:status -- --repo OWNER/REPOSITORY --json' |
+  'cd /path/to/pr-watch && task review:status -- --repo OWNER/REPOSITORY --json' |
   jq .
 ```
 
@@ -287,7 +287,7 @@ The top-level `github`, `review_request_watcher`, and `gas_city` objects report 
 Pass a hook explicitly:
 
 ```sh
-task review-requests:once -- \
+task review:once -- \
   --repo OWNER/REPOSITORY \
   --hook /absolute/path/to/notify-review
 ```
@@ -321,7 +321,7 @@ task notify -- \
 Pass review criteria from a file with `--instructions-file` or `PR_WATCH_INSTRUCTIONS_FILE`:
 
 ```sh
-task review-requests:once -- \
+task review:once -- \
   --repo OWNER/REPOSITORY \
   --instructions-file /absolute/path/to/review-instructions.md
 ```
@@ -357,7 +357,7 @@ To intentionally retry every identity in the default repository state directory,
 
 ```sh
 task state:clear
-task review-requests:once -- --repo OWNER/REPOSITORY
+task review:once -- --repo OWNER/REPOSITORY
 ```
 
 `task state:clear` removes all local dispatch, event, and heartbeat evidence under the repository's `.pr-watch`; use it deliberately because the next poll can redispatch every matching PR. It does not follow a custom `PR_WATCH_STATE_DIR`. For a custom directory, inspect it first and remove that explicit directory with `trash /absolute/path/to/custom-state`.
@@ -423,29 +423,29 @@ CLI flags override their matching environment variables.
 
 Run `task` to list commands.
 
-| Command                                     | Purpose                                         |
-| ------------------------------------------- | ----------------------------------------------- |
-| `task init`                                 | Install tools, hooks, and local Gas City state. |
-| `task city:init`                            | Initialize missing Gas City and Beads state.    |
-| `task city:start` / `task city:stop`        | Start or stop the local Gas City workspace.     |
-| `task city:check`                           | Validate the Gas City pack and resolved config. |
-| `task review-requests:dispatch -- --pr URL` | Dispatch one requested-review workflow.         |
-| `task review-requests:once -- [OPTIONS]`    | Poll once for requested reviews.                |
-| `task review-requests:watch`                | Trigger recurring requested-review discovery.   |
-| `task review-requests:status -- [SCOPE]`    | Join review-request, GitHub, and runner status. |
-| `task babysit:dispatch -- --pr URL`         | Dispatch one owned-PR babysitter directly.      |
-| `task babysit:once -- [OPTIONS]`            | Poll once for owned PRs.                        |
-| `task babysit:watch`                        | Trigger recurring owned-PR discovery.           |
-| `task notify -- [OPTIONS]`                  | Exercise the notification path directly.        |
-| `task state:clear`                          | Remove the repository's `.pr-watch` state.      |
-| `task check`                                | Validate Gas City configuration and formatting. |
-| `task test`                                 | Run watcher and status integration tests.       |
-| `task format` / `task format:check`         | Write or verify repository formatting.          |
+| Command                              | Purpose                                         |
+| ------------------------------------ | ----------------------------------------------- |
+| `task init`                          | Install tools, hooks, and local Gas City state. |
+| `task city:init`                     | Initialize missing Gas City and Beads state.    |
+| `task city:start` / `task city:stop` | Start or stop the local Gas City workspace.     |
+| `task city:check`                    | Validate the Gas City pack and resolved config. |
+| `task review:dispatch -- --pr URL`   | Dispatch one requested-review workflow.         |
+| `task review:once -- [OPTIONS]`      | Poll once for requested reviews.                |
+| `task review:watch`                  | Trigger recurring requested-review discovery.   |
+| `task review:status -- [SCOPE]`      | Join review-request, GitHub, and runner status. |
+| `task babysit:dispatch -- --pr URL`  | Dispatch one owned-PR babysitter directly.      |
+| `task babysit:once -- [OPTIONS]`     | Poll once for owned PRs.                        |
+| `task babysit:watch`                 | Trigger recurring owned-PR discovery.           |
+| `task notify -- [OPTIONS]`           | Exercise the notification path directly.        |
+| `task state:clear`                   | Remove the repository's `.pr-watch` state.      |
+| `task check`                         | Validate Gas City configuration and formatting. |
+| `task test`                          | Run watcher and status integration tests.       |
+| `task format` / `task format:check`  | Write or verify repository formatting.          |
 
 For complete script-level options:
 
 ```sh
-task review-requests:once -- --help
+task review:once -- --help
 ./scripts/status-review-requests.sh --help
 ./scripts/dispatch-review.sh --help
 ./scripts/watch-owned-prs.sh --help

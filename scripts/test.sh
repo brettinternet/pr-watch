@@ -530,14 +530,23 @@ test "$(jq -r .status "$tmp/failed-search/heartbeat.json")" = failure
 
 order_city="$tmp/order-city"
 mkdir -p "$order_city/scripts"
-PR_WATCH_REPOSITORY=ambient/ignored GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" review-requests
+PR_WATCH_REPOSITORY=ambient/ignored GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" review
+cat >"$order_city/scripts/watch-review-requests.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$PWD" "$GC_CITY" "$PR_WATCH_REPOSITORY" >"$GC_CITY_PATH/order-run.log"
+EOF
 cat >"$order_city/scripts/watch-owned-prs.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$PWD" "$GC_CITY" "$PR_WATCH_REPOSITORY" >"$GC_CITY_PATH/order-run.log"
 EOF
-chmod +x "$order_city/scripts/watch-owned-prs.sh"
+chmod +x "$order_city/scripts/watch-review-requests.sh" "$order_city/scripts/watch-owned-prs.sh"
 printf '%s\n' 'PR_WATCH_REPOSITORY=acme/widgets' >"$order_city/.env"
+GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" review
+test "$(sed -n '1p' "$order_city/order-run.log")" = "$order_city"
+test "$(sed -n '2p' "$order_city/order-run.log")" = "$order_city"
+test "$(sed -n '3p' "$order_city/order-run.log")" = acme/widgets
 PR_WATCH_USER=ambient-ignored GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" owned-prs
 test "$(sed -n '1p' "$order_city/order-run.log")" = "$order_city"
 test "$(sed -n '2p' "$order_city/order-run.log")" = "$order_city"

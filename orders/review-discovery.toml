@@ -3,6 +3,6 @@ description = "Discover and dispatch requested PR reviews"
 scope = "city"
 trigger = "cooldown"
 interval = "5m"
-exec = "$ORDER_DIR/../scripts/run-discovery-order.sh review-requests"
+exec = "$ORDER_DIR/../scripts/run-discovery-order.sh review"
 timeout = "2h"
 idempotent = true

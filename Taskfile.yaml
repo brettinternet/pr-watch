@@ -37,22 +37,22 @@ tasks:
       - gc lint .
       - gc config show >/dev/null
 
-  review-requests:dispatch:
-    desc: Dispatch one PR review (task review-requests:dispatch -- --pr URL)
+  review:dispatch:
+    desc: Dispatch one PR review (task review:dispatch -- --pr URL)
     deps: [city:start]
     cmd: ./scripts/dispatch-review.sh {{.CLI_ARGS}}
 
-  review-requests:once:
+  review:once:
     desc: Dispatch reviews for currently requested PRs
     deps: [city:start]
     cmd: ./scripts/watch-review-requests.sh {{.CLI_ARGS}}
 
-  review-requests:watch:
+  review:watch:
     desc: Start Gas City and trigger requested-review discovery once
     deps: [city:start]
-    cmd: gc order run review-requests-discovery
+    cmd: gc order run review-discovery
 
-  review-requests:status:
+  review:status:
     desc: Show requested-review and runner status
     cmd: ./scripts/status-review-requests.sh {{.CLI_ARGS}}
 
@@ -80,7 +80,7 @@ tasks:
     cmds:
       - test ! -e .pr-watch || trash .pr-watch
 
-  review-requests:state:clear:
+  review:state:clear:
     desc: Clear review-request watcher state
     cmds:
       - test ! -e .pr-watch/review-requests || trash .pr-watch/review-requests
