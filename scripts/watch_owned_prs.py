@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from watch_review_requests import env_default, parse_interval
+from watch_review_requests import env_default
 from watcher_runtime import PollingWatcher
 
 
@@ -31,9 +31,6 @@ Options:
   --provider NAME            claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT             Override the provider's babysitter agent
   --state-dir PATH           Local state (default: .pr-watch/owned-prs)
-  --watch                    Poll repeatedly
-  --interval SECONDS         Poll interval (default: 300)
-  --interval-minutes MINUTES Poll interval in minutes
   -h, --help                 Show this help
 
 The babysitter itself keeps working until CI and feedback are clear and, when
@@ -58,9 +55,6 @@ def parse_args(argv: list[str]) -> dict[str, object]:
             "PR_WATCH_BABYSIT_STATE_DIR",
             os.path.join(env_default("GC_CITY", os.getcwd()), ".pr-watch", "owned-prs"),
         ),
-        "watch": env_default("PR_WATCH_BABYSIT_WATCH", "0"),
-        "interval_seconds": env_default("PR_WATCH_BABYSIT_INTERVAL"),
-        "interval_minutes": env_default("PR_WATCH_BABYSIT_INTERVAL_MINUTES"),
     }
     value_options = {
         "--repo": "repository",
@@ -74,8 +68,6 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         "--provider": "provider",
         "--target": "target",
         "--state-dir": "state_dir",
-        "--interval": "interval_seconds",
-        "--interval-minutes": "interval_minutes",
     }
     index = 0
     while index < len(argv):
@@ -83,10 +75,6 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         if option in ("-h", "--help"):
             print(USAGE, end="")
             raise SystemExit(0)
-        if option == "--watch":
-            config["watch"] = "1"
-            index += 1
-            continue
         key = value_options.get(option)
         if key is None:
             print(f"Unknown option: {option}", file=sys.stderr)
@@ -106,10 +94,6 @@ def parse_args(argv: list[str]) -> dict[str, object]:
             config["instructions_file"] = ""
         elif option == "--instructions-file":
             config["instructions"] = ""
-        elif option == "--interval":
-            config["interval_minutes"] = ""
-        elif option == "--interval-minutes":
-            config["interval_seconds"] = ""
         index += 2
 
     if config["instructions"] and config["instructions_file"]:
@@ -141,7 +125,6 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         print("--reviewer must name a GitHub user.", file=sys.stderr)
         raise SystemExit(2)
     config["reviewer"] = reviewer
-    config["interval"] = parse_interval(config["interval_minutes"], config["interval_seconds"])
     hook = str(config["hook"])
     if hook and not (os.path.isfile(hook) and os.access(hook, os.X_OK)):
         print(f"Notification hook is not executable: {hook}", file=sys.stderr)

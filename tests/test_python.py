@@ -177,21 +177,15 @@ class StatusTests(unittest.TestCase):
 
 
 class WatcherTests(unittest.TestCase):
-    def test_duration_and_interval_boundaries(self) -> None:
+    def test_duration_boundaries(self) -> None:
         self.assertEqual(watch_review_requests.parse_duration("", "", 10, 100, "--delay", minute_label="--delay-minutes"), 0)
         self.assertEqual(watch_review_requests.parse_duration("2", "", 10, 120, "--delay", minute_label="--delay-minutes"), 120)
         self.assertEqual(watch_review_requests.parse_duration("", "007", 10, 100, "--delay", minute_label="--delay-minutes"), 7)
-        self.assertEqual(watch_review_requests.parse_interval("", ""), 300)
-        self.assertEqual(watch_review_requests.parse_interval("2", ""), 120)
 
         invalid_calls = [
             lambda: watch_review_requests.parse_duration("x", "", 10, 100, "--delay", minute_label="--delay-minutes"),
             lambda: watch_review_requests.parse_duration("11", "", 10, 1000, "--delay", minute_label="--delay-minutes"),
             lambda: watch_review_requests.parse_duration("", "101", 10, 100, "--delay", minute_label="--delay-minutes"),
-            lambda: watch_review_requests.parse_interval("x", ""),
-            lambda: watch_review_requests.parse_interval("35791395", ""),
-            lambda: watch_review_requests.parse_interval("", "007"),
-            lambda: watch_review_requests.parse_interval("", "0"),
         ]
         for call in invalid_calls:
             with self.subTest(call=call), contextlib.redirect_stderr(io.StringIO()):
@@ -212,8 +206,6 @@ class WatcherTests(unittest.TestCase):
                 "2",
                 "--jitter",
                 "5",
-                "--interval",
-                "10",
                 "--search-query",
                 "draft:false",
                 "--no-review-requested",
@@ -225,9 +217,14 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(config["instructions"], "Review concurrency.")
         self.assertEqual(config["timeout"], 120)
         self.assertEqual(config["jitter"], 5)
-        self.assertEqual(config["interval"], 10)
         self.assertEqual(config["review_requested"], "")
         self.assertEqual(config["target"], "reviewer-codex")
+
+    def test_interval_options_are_rejected(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                watch_review_requests.parse_args(["--repo", "acme/widgets", "--interval", "5"])
+        self.assertEqual(error.exception.code, 2)
 
     def test_parse_args_rejects_conflicts_and_invalid_values(self) -> None:
         environments = [

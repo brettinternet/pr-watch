@@ -1,0 +1,8 @@
+[order]
+description = "Discover and dispatch owned-PR babysitters"
+scope = "city"
+trigger = "cooldown"
+interval = "5m"
+exec = "$ORDER_DIR/../scripts/run-discovery-order.sh owned-prs"
+timeout = "2h"
+idempotent = true

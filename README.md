@@ -44,13 +44,13 @@ gh auth login
 task review-requests:once
 ```
 
-`task init` creates any missing local Gas City and Beads state. Once `task` is available, `task review-requests:once`, `task review-requests:watch`, and `task review-requests:dispatch` run the same idempotent preflight: missing configured runtime tools are installed, Gas City and Beads are initialized when needed, and Gas City starts automatically. Committed city configuration and existing runtime state are preserved. Use `task city:start` and `task city:stop` when you want to manage the supervisor explicitly.
+`task init` creates any missing local Gas City and Beads state. Once `task` is available, `:once` and `:dispatch` accept explicit CLI arguments. The `:watch` tasks load persistent scope and behavior from `.env`, start Gas City, manually trigger the matching cooldown order once, and return; Gas City owns the five-minute recurrence. Use `task city:start` and `task city:stop` when you want to manage the supervisor explicitly.
 
 To start babysitters for your own open PRs in the same scope:
 
 ```sh
 task babysit:once -- --repo OWNER/REPOSITORY --reviewer REVIEWER
-task babysit:watch -- --repo OWNER/REPOSITORY --reviewer REVIEWER
+task babysit:watch
 ```
 
 Omit `--reviewer` to clear current CI and feedback without requesting or waiting for a specific reviewer. Draft PRs are included deliberately. Each PR/policy is dispatched once; the assigned babysitter loops until ready-to-merge or genuinely human-blocked.
@@ -68,17 +68,19 @@ The command returns after it discovers and dispatches every eligible PR returned
 ### Keep watching an organization
 
 ```sh
-task review-requests:watch -- --org ORGANIZATION --interval 120
+printf 'PR_WATCH_ORGANIZATION=ORGANIZATION\n' >> .env
+task review-requests:watch
 ```
 
-This polls every two minutes. A failed poll is recorded and retried at the next interval rather than terminating the watcher.
+The command triggers one discovery immediately and returns. Gas City runs both discovery orders every five minutes while the city is running. A failed run is recorded in order history and retried on a later cooldown.
 
-The watcher runs in the foreground and must remain running. Only one `task review-requests:watch` or `task review-requests:once` process may use a state directory at a time; a second process exits instead of racing into duplicate dispatches.
+Inspect recurrence with `gc order show review-requests-discovery`, `gc order history review-requests-discovery`, and `gc order run review-requests-discovery`. The per-state-directory lock still prevents overlap with manual `:once` runs.
 
 ### Watch repositories owned by a user
 
 ```sh
-task review-requests:watch -- --user USER --limit 50
+printf 'PR_WATCH_USER=USER\n' >> .env
+task review-requests:watch
 ```
 
 `--limit` is the maximum number of matching PRs considered during one poll; the default is `30`.
@@ -187,15 +189,13 @@ The criteria are included in the dispatch identity. Changing them causes the sam
 ### Delay reviews
 
 ```sh
-task review-requests:watch -- \
+task review-requests:once -- \
   --repo OWNER/REPOSITORY \
   --timeout-minutes 60 \
   --jitter-minutes 30
 ```
 
-This waits 60–90 minutes before each new dispatch. After waiting, the watcher confirms the review is still requested and uses the latest head SHA before dispatching. Minute-based options are recommended for human-like pacing. The original `--timeout`, `--jitter`, and `--interval` options remain available in seconds.
-
-For continuous watching, use `--interval-minutes 5` to poll every five minutes. Minute-based values are integer minutes and take precedence over their second-based environment-variable counterparts unless a CLI option overrides them.
+This waits 60–90 minutes before the one-shot dispatch. After waiting, the watcher confirms the review is still requested and uses the latest head SHA before dispatching. A scheduled discovery run remains active during the delay; its two-hour order timeout accommodates the documented range, and the next cooldown run starts after it finishes.
 
 ### Inspect review and runner status
 
@@ -287,7 +287,7 @@ The top-level `github`, `review_request_watcher`, and `gas_city` objects report 
 Pass a hook explicitly:
 
 ```sh
-task review-requests:watch -- \
+task review-requests:once -- \
   --repo OWNER/REPOSITORY \
   --hook /absolute/path/to/notify-review
 ```
@@ -388,41 +388,36 @@ Notification hooks are trusted local executables and receive the PR URL through 
 
 CLI flags override their matching environment variables.
 
-| Environment variable                | Purpose                                                            | Default                                               |
-| ----------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------- |
-| `PR_WATCH_REPOSITORY`               | Scope one `OWNER/REPOSITORY`.                                      | —                                                     |
-| `PR_WATCH_ORGANIZATION`             | Scope repositories owned by an organization.                       | —                                                     |
-| `PR_WATCH_USER`                     | Scope repositories owned by a user.                                | —                                                     |
-| `PR_WATCH_REVIEW_REQUESTED`         | Filter by requested reviewer; empty watches all matching PRs.      | `@me`                                                 |
-| `PR_WATCH_SEARCH_QUERY`             | Additional GitHub search qualifiers.                               | —                                                     |
-| `PR_WATCH_INSTRUCTIONS`             | Additional review criteria.                                        | Correctness, security, regressions, and missing tests |
-| `PR_WATCH_INSTRUCTIONS_FILE`        | Read additional review criteria from a text file.                  | —                                                     |
-| `PR_WATCH_PROVIDER`                 | `codex`, `claude`, or `omp`.                                       | `codex`                                               |
-| `PR_WATCH_TARGET`                   | Override the provider's `reviewer-PROVIDER` agent.                 | Provider reviewer                                     |
-| `PR_WATCH_BABYSIT_REVIEWER`         | Exact reviewer to request and await; empty skips that phase.       | —                                                     |
-| `PR_WATCH_BABYSIT_SEARCH_QUERY`     | Additional owned-PR GitHub search qualifiers.                      | —                                                     |
-| `PR_WATCH_BABYSIT_INSTRUCTIONS`     | Additional babysitting criteria.                                   | CI and valid review feedback                          |
-| `PR_WATCH_BABYSIT_TARGET`           | Override the provider's `babysitter-PROVIDER` agent.               | Provider babysitter                                   |
-| `PR_WATCH_BABYSIT_STATE_DIR`        | Owned-PR dispatch, event, and heartbeat directory.                 | `.pr-watch/owned-prs`                                 |
-| `PR_WATCH_BABYSIT_INTERVAL`         | Owned-PR discovery poll interval, in seconds.                      | `300`                                                 |
-| `PR_WATCH_BABYSIT_INTERVAL_MINUTES` | Owned-PR discovery poll interval, in minutes.                      | `5`                                                   |
-| `PR_WATCH_REVIEW_TIMEOUT`           | Base delay before dispatch, in seconds.                            | `0`                                                   |
-| `PR_WATCH_REVIEW_JITTER`            | Additional random delay, in seconds.                               | `0`                                                   |
-| `PR_WATCH_INTERVAL`                 | Continuous watcher poll interval, in seconds.                      | `300`                                                 |
-| `PR_WATCH_REVIEW_TIMEOUT_MINUTES`   | Base delay before dispatch, in minutes.                            | `0`                                                   |
-| `PR_WATCH_REVIEW_JITTER_MINUTES`    | Additional random delay, in minutes.                               | `0`                                                   |
-| `PR_WATCH_INTERVAL_MINUTES`         | Continuous watcher poll interval, in minutes.                      | `5`                                                   |
-| `PR_WATCH_LIMIT`                    | Maximum matching PRs per poll.                                     | `30`                                                  |
-| `PR_WATCH_STATE_DIR`                | Review-request dispatch, event, and heartbeat directory.           | `.pr-watch/review-requests`                           |
-| `PR_WATCH_HOOK`                     | Optional executable notification hook.                             | —                                                     |
-| `PR_WATCH_HEARTBEAT_STALE_AFTER`    | Status heartbeat staleness threshold, in seconds.                  | `900`                                                 |
-| `PR_WATCH_WATCH`                    | Set to `1` to poll continuously when invoking the script directly. | `0`                                                   |
-| `PR_WATCH_PR_URL`                   | PR URL for direct dispatch or notification commands.               | —                                                     |
-| `PR_WATCH_HEAD_OID`                 | Known head SHA for direct dispatch/lifecycle recording.            | Queried from GitHub                                   |
-| `PR_WATCH_EVENT`                    | Lifecycle event accepted by `notify.sh`; exported to custom hooks. | —                                                     |
-| `PUSHOVER_TOKEN`                    | Pushover application token; requires `PUSHOVER_USER_KEY`.          | —                                                     |
-| `PUSHOVER_USER_KEY`                 | Pushover destination; requires `PUSHOVER_TOKEN`.                   | —                                                     |
-| `GC_CITY`                           | Gas City workspace root used to resolve helpers and default state. | Current directory                                     |
+| Environment variable              | Purpose                                                            | Default                                               |
+| --------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------- |
+| `PR_WATCH_REPOSITORY`             | Scope one `OWNER/REPOSITORY`.                                      | —                                                     |
+| `PR_WATCH_ORGANIZATION`           | Scope repositories owned by an organization.                       | —                                                     |
+| `PR_WATCH_USER`                   | Scope repositories owned by a user.                                | —                                                     |
+| `PR_WATCH_REVIEW_REQUESTED`       | Filter by requested reviewer; empty watches all matching PRs.      | `@me`                                                 |
+| `PR_WATCH_SEARCH_QUERY`           | Additional GitHub search qualifiers.                               | —                                                     |
+| `PR_WATCH_INSTRUCTIONS`           | Additional review criteria.                                        | Correctness, security, regressions, and missing tests |
+| `PR_WATCH_INSTRUCTIONS_FILE`      | Read additional review criteria from a text file.                  | —                                                     |
+| `PR_WATCH_PROVIDER`               | `codex`, `claude`, or `omp`.                                       | `codex`                                               |
+| `PR_WATCH_TARGET`                 | Override the provider's `reviewer-PROVIDER` agent.                 | Provider reviewer                                     |
+| `PR_WATCH_BABYSIT_REVIEWER`       | Exact reviewer to request and await; empty skips that phase.       | —                                                     |
+| `PR_WATCH_BABYSIT_SEARCH_QUERY`   | Additional owned-PR GitHub search qualifiers.                      | —                                                     |
+| `PR_WATCH_BABYSIT_INSTRUCTIONS`   | Additional babysitting criteria.                                   | CI and valid review feedback                          |
+| `PR_WATCH_BABYSIT_TARGET`         | Override the provider's `babysitter-PROVIDER` agent.               | Provider babysitter                                   |
+| `PR_WATCH_BABYSIT_STATE_DIR`      | Owned-PR dispatch, event, and heartbeat directory.                 | `.pr-watch/owned-prs`                                 |
+| `PR_WATCH_REVIEW_TIMEOUT`         | Base delay before dispatch, in seconds.                            | `0`                                                   |
+| `PR_WATCH_REVIEW_JITTER`          | Additional random delay, in seconds.                               | `0`                                                   |
+| `PR_WATCH_REVIEW_TIMEOUT_MINUTES` | Base delay before dispatch, in minutes.                            | `0`                                                   |
+| `PR_WATCH_REVIEW_JITTER_MINUTES`  | Additional random delay, in minutes.                               | `0`                                                   |
+| `PR_WATCH_LIMIT`                  | Maximum matching PRs per poll.                                     | `30`                                                  |
+| `PR_WATCH_STATE_DIR`              | Review-request dispatch, event, and heartbeat directory.           | `.pr-watch/review-requests`                           |
+| `PR_WATCH_HOOK`                   | Optional executable notification hook.                             | —                                                     |
+| `PR_WATCH_HEARTBEAT_STALE_AFTER`  | Status heartbeat staleness threshold, in seconds.                  | `900`                                                 |
+| `PR_WATCH_PR_URL`                 | PR URL for direct dispatch or notification commands.               | —                                                     |
+| `PR_WATCH_HEAD_OID`               | Known head SHA for direct dispatch/lifecycle recording.            | Queried from GitHub                                   |
+| `PR_WATCH_EVENT`                  | Lifecycle event accepted by `notify.sh`; exported to custom hooks. | —                                                     |
+| `PUSHOVER_TOKEN`                  | Pushover application token; requires `PUSHOVER_USER_KEY`.          | —                                                     |
+| `PUSHOVER_USER_KEY`               | Pushover destination; requires `PUSHOVER_TOKEN`.                   | —                                                     |
+| `GC_CITY`                         | Gas City workspace root used to resolve helpers and default state. | Current directory                                     |
 
 ## Task reference
 
@@ -436,11 +431,11 @@ Run `task` to list commands.
 | `task city:check`                           | Validate the Gas City pack and resolved config. |
 | `task review-requests:dispatch -- --pr URL` | Dispatch one requested-review workflow.         |
 | `task review-requests:once -- [OPTIONS]`    | Poll once for requested reviews.                |
-| `task review-requests:watch -- [OPTIONS]`   | Watch continuously for requested reviews.       |
+| `task review-requests:watch`                | Trigger recurring requested-review discovery.   |
 | `task review-requests:status -- [SCOPE]`    | Join review-request, GitHub, and runner status. |
 | `task babysit:dispatch -- --pr URL`         | Dispatch one owned-PR babysitter directly.      |
 | `task babysit:once -- [OPTIONS]`            | Poll once for owned PRs.                        |
-| `task babysit:watch -- [OPTIONS]`           | Watch continuously for owned PRs.               |
+| `task babysit:watch`                        | Trigger recurring owned-PR discovery.           |
 | `task notify -- [OPTIONS]`                  | Exercise the notification path directly.        |
 | `task state:clear`                          | Remove the repository's `.pr-watch` state.      |
 | `task check`                                | Validate Gas City configuration and formatting. |
@@ -478,7 +473,7 @@ jq . .pr-watch/review-requests/heartbeat.json
 tail -n 20 .pr-watch/review-requests/events.jsonl | jq .
 ```
 
-The heartbeat retains the last poll error. In continuous mode the watcher retries after `PR_WATCH_INTERVAL`.
+The heartbeat retains the last discovery error. Gas City order history is the source for recurrence health; use an external machine-level dead-man monitor to detect a stopped host or supervisor.
 
 ### Gas City status is degraded
 

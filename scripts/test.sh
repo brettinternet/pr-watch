@@ -15,9 +15,6 @@ unset \
   PR_WATCH_TARGET \
   PR_WATCH_STATE_DIR \
   PR_WATCH_LIMIT \
-  PR_WATCH_WATCH \
-  PR_WATCH_INTERVAL \
-  PR_WATCH_INTERVAL_MINUTES \
   PR_WATCH_REVIEW_TIMEOUT \
   PR_WATCH_REVIEW_JITTER \
   PR_WATCH_REVIEW_TIMEOUT_MINUTES \
@@ -387,25 +384,6 @@ fi
 
 PATH="$tmp/bin:$PATH" \
 GC_CITY="$root" \
-GC_LOG="$gc_log" \
-SLEEP_LOG="$tmp/minute-sleep.log" \
-PR_WATCH_REVIEW_TIMEOUT=1 \
-PR_WATCH_REVIEW_JITTER=1 \
-PR_WATCH_REVIEW_TIMEOUT_MINUTES=2 \
-PR_WATCH_REVIEW_JITTER_MINUTES=3 \
-"$root/scripts/watch-review-requests.sh" \
-  --repo acme/widgets \
-  --state-dir "$tmp/minutes" \
-  --interval-minutes 5
-while IFS= read -r delay; do
-  if [[ ! $delay =~ ^[0-9]+$ ]] || ((delay < 120 || delay > 300)); then
-    printf 'Unexpected minute-based review delay: %s\n' "$delay" >&2
-    exit 1
-  fi
-done <"$tmp/minute-sleep.log"
-
-PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
 GC_LOG="$tmp/withdrawn-gc.log" \
 SLEEP_LOG="$tmp/withdrawn-sleep.log" \
 MUTATION_FILE="$tmp/review-withdrawn" \
@@ -550,22 +528,33 @@ if PATH="$tmp/bin:$PATH" GC_CITY="$root" FAKE_SEARCH_FAILURE=1 "$root/scripts/wa
 fi
 test "$(jq -r .status "$tmp/failed-search/heartbeat.json")" = failure
 
-if PATH="$tmp/bin:$PATH" \
-  GC_CITY="$root" \
-  GC_LOG="$tmp/recovered-watch-gc.log" \
-  FAKE_SEARCH_FAILURE_ONCE_FILE="$tmp/search-failed-once" \
-  SLEEP_CALLS_FILE="$tmp/watch-sleep-calls" \
-  FAKE_SLEEP_FAIL_ON_CALL=2 \
-  "$root/scripts/watch-review-requests.sh" \
-    --repo acme/widgets \
-    --state-dir "$tmp/recovered-watch" \
-    --watch \
-    --interval 1; then
-  printf 'Watch-mode recovery harness did not stop as expected.\n' >&2
+order_city="$tmp/order-city"
+mkdir -p "$order_city/scripts"
+PR_WATCH_REPOSITORY=ambient/ignored GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" review-requests
+cat >"$order_city/scripts/watch-owned-prs.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$PWD" "$GC_CITY" "$PR_WATCH_REPOSITORY" >"$GC_CITY_PATH/order-run.log"
+EOF
+chmod +x "$order_city/scripts/watch-owned-prs.sh"
+printf '%s\n' 'PR_WATCH_REPOSITORY=acme/widgets' >"$order_city/.env"
+PR_WATCH_USER=ambient-ignored GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" owned-prs
+test "$(sed -n '1p' "$order_city/order-run.log")" = "$order_city"
+test "$(sed -n '2p' "$order_city/order-run.log")" = "$order_city"
+test "$(sed -n '3p' "$order_city/order-run.log")" = acme/widgets
+printf '%s\n' \
+  'PR_WATCH_REPOSITORY=acme/widgets' \
+  'PR_WATCH_USER=octocat' >"$order_city/.env"
+if GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" owned-prs; then
+  printf 'Discovery order accepted multiple scopes.\n' >&2
   exit 1
 fi
-test "$(wc -l <"$tmp/recovered-watch-gc.log")" -eq 2
-test "$(jq -r .status "$tmp/recovered-watch/heartbeat.json")" = success
+for order in "$root"/orders/*.toml; do
+  grep -Fq -- 'scope = "city"' "$order"
+  grep -Fq -- 'trigger = "cooldown"' "$order"
+  grep -Fq -- 'interval = "5m"' "$order"
+  grep -Fq -- 'idempotent = true' "$order"
+done
 
 if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/watch-review-requests.sh" --repo acme/widgets --timeout 9223372036854775808; then
   printf 'Watcher accepted an overflowing timeout.\n' >&2

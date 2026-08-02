@@ -40,9 +40,6 @@ Options:
   --jitter SECONDS          Add a random 0–SECONDS delay, 0–32767 (PR_WATCH_REVIEW_JITTER; default: 0)
   --jitter-minutes MINUTES  Add a random 0–MINUTES delay (PR_WATCH_REVIEW_JITTER_MINUTES)
   --limit NUMBER            Maximum PRs per poll (PR_WATCH_LIMIT; default: 30)
-  --watch                   Poll repeatedly (PR_WATCH_WATCH=1)
-  --interval SECONDS        Poll interval when watching (PR_WATCH_INTERVAL; default: 300)
-  --interval-minutes MINUTES Poll interval when watching in minutes (PR_WATCH_INTERVAL_MINUTES)
   -h, --help                Show this help
 
 Use `task review-requests:state:clear` to allow all currently matching PRs to be dispatched again.
@@ -73,9 +70,6 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "jitter_seconds": env_default("PR_WATCH_REVIEW_JITTER"),
         "jitter_minutes": env_default("PR_WATCH_REVIEW_JITTER_MINUTES"),
         "limit": env_default("PR_WATCH_LIMIT", "30"),
-        "watch": env_default("PR_WATCH_WATCH", "0"),
-        "interval_seconds": env_default("PR_WATCH_INTERVAL"),
-        "interval_minutes": env_default("PR_WATCH_INTERVAL_MINUTES"),
     }
     value_options = {
         "--repo": "repository", "--org": "organization", "--user": "user",
@@ -85,7 +79,6 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "--state-dir": "state_dir", "--timeout": "timeout_seconds",
         "--timeout-minutes": "timeout_minutes", "--jitter": "jitter_seconds",
         "--jitter-minutes": "jitter_minutes", "--limit": "limit",
-        "--interval": "interval_seconds", "--interval-minutes": "interval_minutes",
     }
     i = 0
     while i < len(argv):
@@ -93,10 +86,6 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         if arg in ("-h", "--help"):
             print(USAGE, end="")
             raise SystemExit(0)
-        if arg == "--watch":
-            config["watch"] = "1"
-            i += 1
-            continue
         if arg == "--no-review-requested":
             config["review_requested"] = ""
             i += 1
@@ -128,10 +117,6 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
             config["jitter_minutes"] = ""
         elif arg == "--jitter-minutes":
             config["jitter_seconds"] = ""
-        elif arg == "--interval":
-            config["interval_minutes"] = ""
-        elif arg == "--interval-minutes":
-            config["interval_seconds"] = ""
         i += 2
     if config["instructions"] and config["instructions_file"]:
         print("--instructions and --instructions-file cannot be used together.", file=sys.stderr)
@@ -161,7 +146,6 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         raise SystemExit(2)
     config["timeout"] = parse_duration(config["timeout_minutes"], config["timeout_seconds"], 35791394, 2147483647, "--timeout", minute_label="--timeout-minutes")
     config["jitter"] = parse_duration(config["jitter_minutes"], config["jitter_seconds"], 546, 32767, "--jitter", minute_label="--jitter-minutes")
-    config["interval"] = parse_interval(config["interval_minutes"], config["interval_seconds"])
     hook = str(config["hook"])
     if hook and not (os.path.isfile(hook) and os.access(hook, os.X_OK)):
         print(f"Notification hook is not executable: {hook}", file=sys.stderr)
@@ -194,30 +178,6 @@ def parse_duration(minutes: object, seconds: object, max_minutes: int, max_secon
         result = 0
     if result > max_seconds:
         print(f"{label} must not exceed {max_seconds} seconds.", file=sys.stderr)
-        raise SystemExit(2)
-    return result
-
-
-def parse_interval(minutes: object, seconds: object) -> int:
-    minute_text, second_text = str(minutes), str(seconds)
-    if minute_text:
-        if not re.fullmatch(r"[0-9]+", minute_text):
-            print("--interval-minutes must be a non-negative integer.", file=sys.stderr)
-            raise SystemExit(2)
-        value = normalize_integer(minute_text)
-        if value > 35791394:
-            print("--interval-minutes must not exceed 35791394 minutes.", file=sys.stderr)
-            raise SystemExit(2)
-        result = value * 60
-    elif second_text:
-        if not re.fullmatch(r"[1-9][0-9]*", second_text):
-            print("--interval must be a positive integer.", file=sys.stderr)
-            raise SystemExit(2)
-        result = normalize_integer(second_text)
-    else:
-        result = 300
-    if result < 1:
-        print("--interval must be a positive integer.", file=sys.stderr)
         raise SystemExit(2)
     return result
 

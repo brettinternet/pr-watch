@@ -23,7 +23,7 @@ def compact_json(value: object) -> str:
 
 
 class PollingWatcher(ABC):
-    """Own locking, durable evidence, deduplication, and repeated polling."""
+    """Own locking, durable evidence, and deduplication for one discovery run."""
 
     def __init__(
         self,
@@ -199,16 +199,6 @@ class PollingWatcher(ABC):
         self.acquire_lock()
         self.state_file.touch()
         try:
-            if str(self.config["watch"]) != "1":
-                return 0 if self.dispatch_once() else 1
-            while True:
-                if not self.dispatch_once():
-                    print(
-                        f"{self.watcher_type} poll failed; retrying in {self.config['interval']} seconds.",
-                        file=sys.stderr,
-                    )
-                result = self.run_command(["sleep", str(self.config["interval"])])
-                if result.returncode:
-                    return result.returncode
+            return 0 if self.dispatch_once() else 1
         finally:
             self.release_lock()

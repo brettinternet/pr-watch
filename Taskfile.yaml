@@ -48,9 +48,9 @@ tasks:
     cmd: ./scripts/watch-review-requests.sh {{.CLI_ARGS}}
 
   review-requests:watch:
-    desc: Watch and dispatch requested reviews
+    desc: Start Gas City and trigger requested-review discovery once
     deps: [city:start]
-    cmd: ./scripts/watch-review-requests.sh --watch {{.CLI_ARGS}}
+    cmd: gc order run review-requests-discovery
 
   review-requests:status:
     desc: Show requested-review and runner status
@@ -67,9 +67,9 @@ tasks:
     cmd: ./scripts/watch-owned-prs.sh {{.CLI_ARGS}}
 
   babysit:watch:
-    desc: Watch and dispatch babysitters for owned PRs
+    desc: Start Gas City and trigger owned-PR discovery once
     deps: [city:start]
-    cmd: ./scripts/watch-owned-prs.sh --watch {{.CLI_ARGS}}
+    cmd: gc order run owned-prs-discovery
 
   notify:
     desc: Run a notification hook (task notify -- --event EVENT --pr URL --hook PATH)
