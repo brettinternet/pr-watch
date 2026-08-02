@@ -7,6 +7,7 @@ unset \
   PR_WATCH_ORGANIZATION \
   PR_WATCH_USER \
   PR_WATCH_REVIEW_REQUESTED \
+  PR_WATCH_REQUIRED_CHECKS \
   PR_WATCH_SEARCH_QUERY \
   PR_WATCH_INSTRUCTIONS \
   PR_WATCH_INSTRUCTIONS_FILE \
@@ -25,6 +26,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'trash "$tmp" 2>/dev/null || true' EXIT
 mkdir -p "$tmp/bin"
+watch_city="$tmp/watch-city"
+mkdir -p "$watch_city"
+ln -s "$root/scripts" "$watch_city/scripts"
 
 # Fresh installs must resolve the same complete project toolchain.
 if rg -n '= "latest"' "$root/mise.toml"; then
@@ -71,7 +75,29 @@ if [[ $1 == search && $2 == prs ]]; then
   exit 0
 fi
 if [[ $1 == api && $2 == user ]]; then
-  printf 'brett\n'
+  if (( $# == 2 )); then
+    printf '%s\n' '{"login":"brett"}'
+  else
+    printf 'brett\n'
+  fi
+  exit 0
+fi
+if [[ $1 == api && $2 == repos/*/requested_reviewers ]]; then
+  pull_number=${2%/requested_reviewers}
+  pull_number=${pull_number##*/}
+  case $pull_number in
+    1) request_mode=${FAKE_DIRECT_REVIEW_PR1:-direct} ;;
+    2) request_mode=${FAKE_DIRECT_REVIEW_PR2:-direct} ;;
+  esac
+  case $request_mode in
+    direct) printf '%s\n' '{"users":[{"login":"brett"}],"teams":[]}' ;;
+    team) printf '%s\n' '{"users":[],"teams":[{"slug":"developers"}]}' ;;
+    none) printf '%s\n' '{"users":[],"teams":[]}' ;;
+    error)
+      printf 'requested-reviewer probe failed\n' >&2
+      exit 1
+      ;;
+  esac
   exit 0
 fi
 if [[ $1 == api && $2 == graphql ]]; then
@@ -100,6 +126,25 @@ if [[ $1 == pr && $2 == view ]]; then
   fi
   exit 0
 fi
+if [[ $1 == pr && $2 == checks ]]; then
+  case $3 in
+    */1) bucket=${FAKE_REQUIRED_CHECKS_PR1:-pass} ;;
+    */2) bucket=${FAKE_REQUIRED_CHECKS_PR2:-pass} ;;
+  esac
+  if [[ $3 == */1 && -n ${FAKE_REQUIRED_CHECKS_PR1_AFTER_SLEEP:-} && -e ${MUTATION_FILE:-/nonexistent} ]]; then
+    bucket=$FAKE_REQUIRED_CHECKS_PR1_AFTER_SLEEP
+  fi
+  if [[ $bucket == none ]]; then
+    printf "no required checks reported on the 'main' branch\n" >&2
+    exit 1
+  fi
+  if [[ $bucket == error ]]; then
+    printf 'GraphQL: required-check probe failed\n' >&2
+    exit 1
+  fi
+  printf '[{"bucket":"%s"}]\n' "$bucket"
+  exit 0
+fi
 printf 'Unexpected gh invocation: %s\n' "$*" >&2
 exit 1
 EOF
@@ -119,6 +164,10 @@ if [[ ${1:-} == init ]]; then
   exit 0
 fi
 if [[ ${1:-} == sling && ${2:-} == --json ]]; then
+  # Detailed dispatch integration cases intentionally isolate themselves from
+  # the rolling-hour gate; boundary and concurrency behavior is unit-tested.
+  mkdir -p "$GC_CITY/.gc/pr-watch-control"
+  printf '%s\n' '{"last_reserved_at":0}' >"$GC_CITY/.gc/pr-watch-control/review-dispatch-budget.json"
   if [[ ${GC_EMPTY_ID:-0} == 1 ]]; then
     printf '%s\n' '{"ok":true,"success":true,"bead_id":""}'
   else
@@ -238,7 +287,7 @@ test "$(grep -Fc -- 'beads health --quiet' "$tmp/tool-bootstrap/gc.log")" -eq 2
 # A live watcher lock blocks overlap; a stale lock is recovered automatically.
 mkdir -p "$tmp/active-lock"
 ln -s "$$" "$tmp/active-lock/watch.lock"
-if PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/active-lock-gc.log" \
+if PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/active-lock-gc.log" \
   "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/active-lock"; then
   printf 'Watcher ignored an active state-directory lock.\n' >&2
   exit 1
@@ -247,39 +296,42 @@ test "$(readlink "$tmp/active-lock/watch.lock")" = "$$"
 
 mkdir -p "$tmp/stale-lock"
 ln -s 999999 "$tmp/stale-lock/watch.lock"
-PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/stale-lock-gc.log" \
-  "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/stale-lock"
+PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/stale-lock-gc.log" \
+  "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/stale-lock" --max-dispatches 2
 test ! -L "$tmp/stale-lock/watch.lock"
 test "$(wc -l <"$tmp/stale-lock/dispatches.jsonl")" -eq 2
 
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
 GC_LOG="$gc_log" \
 HOOK_LOG="$hook_log" \
 "$root/scripts/watch-review-requests.sh" \
   --repo acme/widgets \
   --state-dir "$tmp/state" \
+  --max-dispatches 2 \
   --instructions 'Prioritize authorization changes.' \
   --hook "$tmp/hook"
 
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
 GC_LOG="$gc_log" \
 HOOK_LOG="$hook_log" \
 "$root/scripts/watch-review-requests.sh" \
   --repo acme/widgets \
   --state-dir "$tmp/state" \
+  --max-dispatches 2 \
   --instructions 'Prioritize authorization changes.' \
   --hook "$tmp/hook"
 
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
 GC_LOG="$gc_log" \
 HOOK_LOG="$hook_log" \
 FAKE_HEAD_SUFFIX=v2 \
 "$root/scripts/watch-review-requests.sh" \
   --repo acme/widgets \
   --state-dir "$tmp/state" \
+  --max-dispatches 2 \
   --instructions 'Prioritize authorization changes.' \
   --hook "$tmp/hook"
 
@@ -294,7 +346,7 @@ grep -Fq -- '"event":"discovered"' "$tmp/state/events.jsonl"
 test "$(jq -r .status "$tmp/state/heartbeat.json")" = success
 
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
 GC_LOG="$gc_log" \
 GH_SEARCH_LOG="$tmp/review-requested-default.log" \
 "$root/scripts/watch-review-requests.sh" \
@@ -303,7 +355,41 @@ GH_SEARCH_LOG="$tmp/review-requested-default.log" \
 grep -Fq -- '--review-requested @me' "$tmp/review-requested-default.log"
 
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
+GC_LOG="$tmp/required-checks-gc.log" \
+FAKE_REQUIRED_CHECKS_PR1=pending \
+"$root/scripts/watch-review-requests.sh" \
+  --repo acme/widgets \
+  --state-dir "$tmp/required-checks" \
+  --max-dispatches 2
+test "$(wc -l <"$tmp/required-checks/dispatched-prs")" -eq 1
+grep -Fq -- 'https://github.com/acme/widgets/pull/2' "$tmp/required-checks/dispatched-prs"
+grep -Fq -- 'Required CI checks have not passed' "$tmp/required-checks/events.jsonl"
+
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$watch_city" \
+GC_LOG="$tmp/no-required-checks-gc.log" \
+FAKE_REQUIRED_CHECKS_PR1=pending \
+"$root/scripts/watch-review-requests.sh" \
+  --repo acme/widgets \
+  --state-dir "$tmp/no-required-checks" \
+  --no-required-checks
+grep -Fq -- 'https://github.com/acme/widgets/pull/1' "$tmp/no-required-checks/dispatched-prs"
+
+if PATH="$tmp/bin:$PATH" \
+  GC_CITY="$watch_city" \
+  FAKE_REQUIRED_CHECKS_PR1=error \
+  "$root/scripts/watch-review-requests.sh" \
+    --repo acme/widgets \
+    --state-dir "$tmp/required-checks-error"; then
+  printf 'Watcher accepted a failed required-check probe.\n' >&2
+  exit 1
+fi
+test "$(jq -r .status "$tmp/required-checks-error/heartbeat.json")" = failure
+test ! -s "$tmp/required-checks-error/dispatched-prs"
+
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$watch_city" \
 GC_LOG="$gc_log" \
 GH_SEARCH_LOG="$tmp/review-requested-custom.log" \
 "$root/scripts/watch-review-requests.sh" \
@@ -313,7 +399,7 @@ GH_SEARCH_LOG="$tmp/review-requested-custom.log" \
 grep -Fq -- '--review-requested octocat' "$tmp/review-requested-custom.log"
 
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
 GC_LOG="$gc_log" \
 GH_SEARCH_LOG="$tmp/review-requested-none.log" \
 "$root/scripts/watch-review-requests.sh" \
@@ -326,7 +412,7 @@ if grep -Fq -- '--review-requested' "$tmp/review-requested-none.log"; then
 fi
 
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
 GC_LOG="$gc_log" \
 GH_SEARCH_LOG="$tmp/search-query.log" \
 "$root/scripts/watch-review-requests.sh" \
@@ -339,29 +425,32 @@ cat >"$tmp/review-instructions.md" <<'EOF'
 Prioritize authorization changes and migration rollback safety.
 EOF
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
 GC_LOG="$gc_log" \
 PR_WATCH_INSTRUCTIONS_FILE="$tmp/review-instructions.md" \
 "$root/scripts/dispatch-review.sh" \
   --pr https://github.com/acme/widgets/pull/3 \
+  --repo acme/widgets \
   --head-oid head-file
 grep -Fq -- 'review_instructions=Prioritize authorization changes and migration rollback safety.' "$gc_log"
 
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
 GC_LOG="$gc_log" \
 "$root/scripts/dispatch-review.sh" \
   --pr https://github.com/acme/widgets/pull/3 \
+  --repo acme/widgets \
   --provider omp
 grep -Fq -- 'reviewer-omp pr-review' "$gc_log"
 
 # The owned-PR watcher dispatches one long-lived babysitter per PR and policy,
 # even when a later poll observes a new head.
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
 GC_LOG="$tmp/babysit-gc.log" \
 GH_GRAPHQL_LOG="$tmp/global-babysit-search.log" \
 "$root/scripts/watch-owned-prs.sh" \
+  --all-repositories \
   --state-dir "$tmp/babysit-state" \
   --reviewer @octocat
 grep -Fq -- 'author:brett' "$tmp/global-babysit-search.log"
@@ -370,7 +459,7 @@ if grep -Eq -- '(repo|org|user):' "$tmp/global-babysit-search.log"; then
   exit 1
 fi
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
 GC_LOG="$tmp/babysit-gc.log" \
 FAKE_HEAD_SUFFIX=v2 \
 "$root/scripts/watch-owned-prs.sh" \
@@ -383,7 +472,7 @@ test "$(wc -l <"$tmp/babysit-state/babysat-prs")" -eq 2
 test "$(jq -r .watcher_type "$tmp/babysit-state/heartbeat.json")" = owned-prs
 
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
 GC_LOG="$gc_log" \
 "$root/scripts/watch-review-requests.sh" \
   --repo acme/widgets \
@@ -391,7 +480,7 @@ GC_LOG="$gc_log" \
 test "$(wc -l <"$gc_log")" -ge 4
 
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
 GC_LOG="$gc_log" \
 SLEEP_LOG="$tmp/sleep.log" \
 MUTATION_FILE="$tmp/delayed-mutated" \
@@ -414,7 +503,21 @@ if grep -Fq -- $'https://github.com/acme/widgets/pull/1\thead-one-v1\t' "$tmp/de
 fi
 
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
+GC_LOG="$tmp/checks-after-delay-gc.log" \
+MUTATION_FILE="$tmp/checks-after-delay-mutated" \
+FAKE_REQUIRED_CHECKS_PR1_AFTER_SLEEP=pending \
+"$root/scripts/watch-review-requests.sh" \
+  --repo acme/widgets \
+  --state-dir "$tmp/checks-after-delay" \
+  --timeout 1 \
+  --max-dispatches 2
+test "$(wc -l <"$tmp/checks-after-delay/dispatched-prs")" -eq 1
+grep -Fq -- 'https://github.com/acme/widgets/pull/2' "$tmp/checks-after-delay/dispatched-prs"
+grep -Fq -- 'Required CI checks have not passed' "$tmp/checks-after-delay/events.jsonl"
+
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$watch_city" \
 GC_LOG="$tmp/withdrawn-gc.log" \
 SLEEP_LOG="$tmp/withdrawn-sleep.log" \
 MUTATION_FILE="$tmp/review-withdrawn" \
@@ -427,14 +530,15 @@ test ! -e "$tmp/withdrawn-gc.log"
 grep -Fq -- '"event":"skipped"' "$tmp/withdrawn/events.jsonl"
 
 PATH="$tmp/bin:$PATH" \
-GC_CITY="$root" \
+GC_CITY="$watch_city" \
 GC_LOG="$gc_log" \
 CURL_LOG="$tmp/curl.log" \
 PUSHOVER_TOKEN=token \
 PUSHOVER_USER_KEY=user \
 "$root/scripts/dispatch-review.sh" \
-  --pr https://github.com/acme/widgets/pull/4
-grep -Fq -- "notification_hook=$root/scripts/pushover-hook.sh" "$gc_log"
+  --pr https://github.com/acme/widgets/pull/4 \
+  --repo acme/widgets
+grep -Fq -- "notification_hook=$watch_city/scripts/pushover-hook.sh" "$gc_log"
 test ! -e "$tmp/curl.log"
 
 PATH="$tmp/bin:$PATH" \
@@ -548,9 +652,9 @@ cat >"$tmp/failing-hook" <<'EOF'
 exit 9
 EOF
 chmod +x "$tmp/failing-hook"
-PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/failure-direct-gc.log" "$root/scripts/dispatch-review.sh" --pr https://github.com/acme/widgets/pull/5 --state-dir "$tmp/failure-state" --head-oid head-5 --hook "$tmp/failing-hook"
+PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/failure-direct-gc.log" "$root/scripts/dispatch-review.sh" --pr https://github.com/acme/widgets/pull/5 --repo acme/widgets --state-dir "$tmp/failure-state" --head-oid head-5 --hook "$tmp/failing-hook"
 test "$(wc -l <"$tmp/failure-state/dispatches.jsonl")" -eq 1
-if PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/invalid-dispatch-gc.log" GC_EMPTY_ID=1 "$root/scripts/dispatch-review.sh" --pr https://github.com/acme/widgets/pull/6 --state-dir "$tmp/invalid-dispatch-state" --head-oid head-6; then
+if PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/invalid-dispatch-gc.log" GC_EMPTY_ID=1 "$root/scripts/dispatch-review.sh" --pr https://github.com/acme/widgets/pull/6 --repo acme/widgets --state-dir "$tmp/invalid-dispatch-state" --head-oid head-6; then
   printf 'Dispatcher accepted an empty Gas City work ID.\n' >&2
   exit 1
 fi
@@ -558,60 +662,60 @@ test ! -e "$tmp/invalid-dispatch-state/dispatches.jsonl"
 
 # A malformed result fails without consuming the identity; the next poll
 # retries, succeeds, and the following poll deduplicates the accepted work.
-if PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/retry-review-gc.log" GC_EMPTY_ID=1 \
-  "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/retry-review-state"; then
+if PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/retry-review-gc.log" GC_EMPTY_ID=1 \
+  "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/retry-review-state" --max-dispatches 2; then
   printf 'Review watcher accepted malformed dispatch output.\n' >&2
   exit 1
 fi
-PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/retry-review-gc.log" \
-  "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/retry-review-state"
-PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/retry-review-gc.log" \
-  "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/retry-review-state"
+PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/retry-review-gc.log" \
+  "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/retry-review-state" --max-dispatches 2
+PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/retry-review-gc.log" \
+  "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/retry-review-state" --max-dispatches 2
 test "$(grep -Fc -- 'sling --json' "$tmp/retry-review-gc.log")" -eq 3
 test "$(grep -Fc -- '"event":"failed"' "$tmp/retry-review-state/events.jsonl")" -eq 1
 test "$(grep -Fc -- '"event":"dispatched"' "$tmp/retry-review-state/events.jsonl")" -eq 2
 
-if PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/retry-babysit-gc.log" GC_EMPTY_ID=1 \
+if PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/retry-babysit-gc.log" GC_EMPTY_ID=1 \
   "$root/scripts/watch-owned-prs.sh" --repo acme/widgets --state-dir "$tmp/retry-babysit-state"; then
   printf 'Babysit watcher accepted malformed dispatch output.\n' >&2
   exit 1
 fi
-PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/retry-babysit-gc.log" \
+PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/retry-babysit-gc.log" \
   "$root/scripts/watch-owned-prs.sh" --repo acme/widgets --state-dir "$tmp/retry-babysit-state"
-PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/retry-babysit-gc.log" \
+PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/retry-babysit-gc.log" \
   "$root/scripts/watch-owned-prs.sh" --repo acme/widgets --state-dir "$tmp/retry-babysit-state"
 test "$(grep -Fc -- 'sling --json' "$tmp/retry-babysit-gc.log")" -eq 3
 test "$(grep -Fc -- '"event":"failed"' "$tmp/retry-babysit-state/events.jsonl")" -eq 1
 test "$(grep -Fc -- '"event":"dispatched"' "$tmp/retry-babysit-state/events.jsonl")" -eq 2
-PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/failure-watch-gc.log" "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/failure-watch-state" --hook "$tmp/failing-hook"
-PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/failure-watch-gc.log" "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/failure-watch-state" --hook "$tmp/failing-hook"
+PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/failure-watch-gc.log" "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/failure-watch-state" --hook "$tmp/failing-hook"
+PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/failure-watch-gc.log" "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/failure-watch-state" --hook "$tmp/failing-hook"
 test "$(wc -l <"$tmp/failure-watch-gc.log")" -eq 2
-PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/notify.sh" --event reviewed --pr https://github.com/acme/widgets/pull/5 --state-dir "$tmp/reviewed-state"
+PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" "$root/scripts/notify.sh" --event reviewed --pr https://github.com/acme/widgets/pull/5 --state-dir "$tmp/reviewed-state"
 grep -Fq -- '"event":"reviewed"' "$tmp/reviewed-state/events.jsonl"
 for reviewer_prompt in "$root"/agents/reviewer-*/prompt.template.md; do
   grep -Fq -- 'always run `$GC_CITY/scripts/notify.sh --event reviewed --pr <url> --state-dir <state_dir>`' "$reviewer_prompt"
 done
-PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/notify.sh" --event babysit-ready --pr https://github.com/acme/widgets/pull/5 --state-dir "$tmp/babysit-ready-state"
+PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" "$root/scripts/notify.sh" --event babysit-ready --pr https://github.com/acme/widgets/pull/5 --state-dir "$tmp/babysit-ready-state"
 grep -Fq -- '"event":"babysit-ready"' "$tmp/babysit-ready-state/events.jsonl"
-if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/notify.sh" --event agent-invented --pr https://github.com/acme/widgets/pull/5; then
+if PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" "$root/scripts/notify.sh" --event agent-invented --pr https://github.com/acme/widgets/pull/5; then
   printf 'Lifecycle reporter accepted an unsupported machine event.\n' >&2
   exit 1
 fi
 
-if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/dispatch-review.sh" --pr https://github.com/acme/widgets/pull/3 --provider unsupported; then
+if PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" "$root/scripts/dispatch-review.sh" --pr https://github.com/acme/widgets/pull/3 --repo acme/widgets --provider unsupported; then
   printf 'Dispatcher accepted an unsupported provider.\n' >&2
   exit 1
 fi
 
-PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/global-review-gc.log" GH_SEARCH_LOG="$tmp/global-review-search.log" \
-  "$root/scripts/watch-review-requests.sh" --state-dir "$tmp/global-review-state"
+PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/global-review-gc.log" GH_SEARCH_LOG="$tmp/global-review-search.log" \
+  "$root/scripts/watch-review-requests.sh" --all-repositories --state-dir "$tmp/global-review-state"
 grep -Fq -- '--review-requested @me' "$tmp/global-review-search.log"
 if grep -Eq -- ' --(repo|owner)( |$)' "$tmp/global-review-search.log"; then
   printf 'Global review search unexpectedly included an owner scope.\n' >&2
   exit 1
 fi
 
-if PATH="$tmp/bin:$PATH" GC_CITY="$root" FAKE_SEARCH_FAILURE=1 "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/failed-search"; then
+if PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" FAKE_SEARCH_FAILURE=1 "$root/scripts/watch-review-requests.sh" --repo acme/widgets --state-dir "$tmp/failed-search"; then
   printf 'Watcher accepted a failed GitHub search.\n' >&2
   exit 1
 fi
@@ -619,6 +723,7 @@ test "$(jq -r .status "$tmp/failed-search/heartbeat.json")" = failure
 
 order_city="$tmp/order-city"
 mkdir -p "$order_city/scripts"
+cp "$root/scripts/watcher-control.sh" "$root/scripts/watcher_control.py" "$order_city/scripts/"
 cat >"$order_city/scripts/watch-review-requests.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -630,15 +735,16 @@ set -euo pipefail
 printf '%s\n' "$PWD" "$GC_CITY" "${PR_WATCH_REPOSITORY:-}" >"$GC_CITY_PATH/order-run.log"
 EOF
 chmod +x "$order_city/scripts/watch-review-requests.sh" "$order_city/scripts/watch-owned-prs.sh"
+# Missing leases are successful no-ops, and ambient scope is discarded.
 PR_WATCH_REPOSITORY=ambient/ignored GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" review
-test "$(sed -n '1p' "$order_city/order-run.log")" = "$order_city"
-test "$(sed -n '2p' "$order_city/order-run.log")" = "$order_city"
-test -z "$(sed -n '3p' "$order_city/order-run.log")"
+test ! -e "$order_city/order-run.log"
 printf '%s\n' 'PR_WATCH_REPOSITORY=acme/widgets' >"$order_city/.env"
+PR_WATCH_REPOSITORY=acme/widgets GC_CITY_PATH="$order_city" "$order_city/scripts/watcher-control.sh" grant review --minutes 60 >/dev/null
 GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" review
 test "$(sed -n '1p' "$order_city/order-run.log")" = "$order_city"
 test "$(sed -n '2p' "$order_city/order-run.log")" = "$order_city"
 test "$(sed -n '3p' "$order_city/order-run.log")" = acme/widgets
+PR_WATCH_REPOSITORY=acme/widgets GC_CITY_PATH="$order_city" "$order_city/scripts/watcher-control.sh" grant babysit --minutes 60 >/dev/null
 PR_WATCH_USER=ambient-ignored GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" owned-prs
 test "$(sed -n '1p' "$order_city/order-run.log")" = "$order_city"
 test "$(sed -n '2p' "$order_city/order-run.log")" = "$order_city"
@@ -646,10 +752,9 @@ test "$(sed -n '3p' "$order_city/order-run.log")" = acme/widgets
 printf '%s\n' \
   'PR_WATCH_REPOSITORY=acme/widgets' \
   'PR_WATCH_USER=octocat' >"$order_city/.env"
-if GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" owned-prs; then
-  printf 'Discovery order accepted multiple scopes.\n' >&2
-  exit 1
-fi
+trash "$order_city/order-run.log"
+GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" owned-prs
+test ! -e "$order_city/order-run.log"
 for order in "$root"/orders/*.toml; do
   grep -Fq -- 'scope = "city"' "$order"
   grep -Fq -- 'trigger = "cooldown"' "$order"
@@ -657,7 +762,7 @@ for order in "$root"/orders/*.toml; do
   grep -Fq -- 'idempotent = true' "$order"
 done
 
-if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/watch-review-requests.sh" --repo acme/widgets --timeout 9223372036854775808; then
+if PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" "$root/scripts/watch-review-requests.sh" --repo acme/widgets --timeout 9223372036854775808; then
   printf 'Watcher accepted an overflowing timeout.\n' >&2
   exit 1
 fi

@@ -43,6 +43,7 @@ Options:
   --target AGENT           Override the selected provider's reviewer agent (PR_WATCH_TARGET)
   --state-dir PATH         Local event state (default: .pr-watch/review-requests)
   --head-oid OID           Head revision for durable dispatch evidence
+  --direct-reviewer LOGIN  Bind publication to a current direct user request
   --repo OWNER/REPO        Authorize this repository for this dispatch
   --org ORGANIZATION       Authorize repositories owned by this organization
   --user USER              Authorize repositories owned by this user
@@ -76,6 +77,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
             os.path.join(os.environ.get("GC_CITY") or working_dir, ".pr-watch", "review-requests"),
         ),
         "head_oid": os.environ.get("PR_WATCH_HEAD_OID", ""),
+        "direct_reviewer": "",
         "repository": os.environ.get("PR_WATCH_REPOSITORY", ""),
         "organization": os.environ.get("PR_WATCH_ORGANIZATION", ""),
         "user": os.environ.get("PR_WATCH_USER", ""),
@@ -90,6 +92,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "--target": "target",
         "--state-dir": "state_dir",
         "--head-oid": "head_oid",
+        "--direct-reviewer": "direct_reviewer",
         "--repo": "repository",
         "--org": "organization",
         "--user": "user",
@@ -281,7 +284,9 @@ def main(argv: list[str]) -> int:
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     try:
-        review_authorization = reserve_dispatch_and_issue_authorization(pr_url, scope)
+        review_authorization = reserve_dispatch_and_issue_authorization(
+            pr_url, scope, direct_reviewer=values["direct_reviewer"]
+        )
     except RateLimitError as exc:
         return fail(str(exc), RATE_LIMIT_EXIT_CODE)
     except SafetyError as exc:
@@ -321,6 +326,8 @@ def main(argv: list[str]) -> int:
         f"state_dir={state_dir_arg}",
         "--var",
         f"review_authorization={review_authorization}",
+        "--var",
+        f"direct_reviewer={values['direct_reviewer']}",
     ]
     try:
         dispatch = subprocess.run(

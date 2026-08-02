@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import random
 import re
@@ -11,6 +12,12 @@ import sys
 from pathlib import Path
 from typing import cast
 
+from review_safety import (
+    SafetyError,
+    authenticated_login,
+    direct_reviewer_requested,
+    requested_reviewers_endpoint,
+)
 from watcher_runtime import PollingWatcher
 
 
@@ -20,16 +27,19 @@ Finds open pull requests matching the configured review-requested filter,
 dispatches each head revision and review policy once to Gas City, and records
 local dispatch state.
 
-Scope (optional; at most one):
+Scope (exactly one unless explicitly global):
   --repo OWNER/REPO         One repository (PR_WATCH_REPOSITORY)
   --org ORG                 Repositories owned by an organization (PR_WATCH_ORGANIZATION)
   --user USER               Repositories owned by a user (PR_WATCH_USER)
+  --all-repositories        Explicit one-shot search across every accessible repository
 
-With no scope, searches all repositories accessible to the authenticated user.
+Recurring discovery never permits an all-repositories search.
 
 Options:
   --review-requested USER   Filter by requested reviewer (PR_WATCH_REVIEW_REQUESTED; default: @me)
   --no-review-requested     Do not filter by requested reviewer
+  --required-checks         Dispatch only after required CI checks pass (default)
+  --no-required-checks      Dispatch without waiting for required CI checks
   --search-query QUERY      Additional GitHub search query (PR_WATCH_SEARCH_QUERY)
   --instructions TEXT       Additional review instructions (PR_WATCH_INSTRUCTIONS)
   --instructions-file PATH  Read additional review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
@@ -42,6 +52,7 @@ Options:
   --jitter SECONDS          Add a random 0–SECONDS delay, 0–32767 (PR_WATCH_REVIEW_JITTER; default: 0)
   --jitter-minutes MINUTES  Add a random 0–MINUTES delay (PR_WATCH_REVIEW_JITTER_MINUTES)
   --limit NUMBER            Maximum PRs per poll (PR_WATCH_LIMIT; default: 30)
+  --max-dispatches NUMBER   Maximum new reviews per poll (PR_WATCH_MAX_DISPATCHES; default: 1)
   -h, --help                Show this help
 
 Use `task review:state:clear` to allow all currently matching PRs to be dispatched again.
@@ -59,7 +70,9 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "repository": env_default("PR_WATCH_REPOSITORY"),
         "organization": env_default("PR_WATCH_ORGANIZATION"),
         "user": env_default("PR_WATCH_USER"),
+        "all_repositories": False,
         "review_requested": env.get("PR_WATCH_REVIEW_REQUESTED", "@me"),
+        "required_checks": env_default("PR_WATCH_REQUIRED_CHECKS", "true"),
         "search_query": env.get("PR_WATCH_SEARCH_QUERY", ""),
         "instructions": env_default("PR_WATCH_INSTRUCTIONS"),
         "instructions_file": env_default("PR_WATCH_INSTRUCTIONS_FILE"),
@@ -72,6 +85,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "jitter_seconds": env_default("PR_WATCH_REVIEW_JITTER"),
         "jitter_minutes": env_default("PR_WATCH_REVIEW_JITTER_MINUTES"),
         "limit": env_default("PR_WATCH_LIMIT", "30"),
+        "max_dispatches": env_default("PR_WATCH_MAX_DISPATCHES", "1"),
     }
     value_options = {
         "--repo": "repository", "--org": "organization", "--user": "user",
@@ -81,6 +95,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "--state-dir": "state_dir", "--timeout": "timeout_seconds",
         "--timeout-minutes": "timeout_minutes", "--jitter": "jitter_seconds",
         "--jitter-minutes": "jitter_minutes", "--limit": "limit",
+        "--max-dispatches": "max_dispatches",
     }
     cli_scope = ""
     i = 0
@@ -91,6 +106,22 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
             raise SystemExit(0)
         if arg == "--no-review-requested":
             config["review_requested"] = ""
+            i += 1
+            continue
+        if arg in {"--required-checks", "--no-required-checks"}:
+            config["required_checks"] = arg == "--required-checks"
+            i += 1
+            continue
+        if arg == "--all-repositories":
+            if cli_scope:
+                print("--all-repositories cannot be combined with --repo, --org, or --user.", file=sys.stderr)
+                raise SystemExit(2)
+            if any(config[name] for name in ("repository", "organization", "user")):
+                print("--all-repositories conflicts with configured PR_WATCH_* scope.", file=sys.stderr)
+                raise SystemExit(2)
+            cli_scope = arg
+            config["all_repositories"] = True
+            config["repository"] = config["organization"] = config["user"] = ""
             i += 1
             continue
         key = value_options.get(arg)
@@ -139,8 +170,12 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
     elif not config["instructions"]:
         config["instructions"] = "Review for correctness, security, regressions, and missing tests."
     scopes = [config["repository"], config["organization"], config["user"]]
-    if sum(bool(scope) for scope in scopes) > 1:
-        print("Specify at most one scope: --repo, --org, or --user.", file=sys.stderr)
+    scope_count = sum(bool(scope) for scope in scopes)
+    if bool(config["all_repositories"]) and scope_count:
+        print("--all-repositories cannot be combined with a configured scope.", file=sys.stderr)
+        raise SystemExit(2)
+    if not config["all_repositories"] and scope_count != 1:
+        print("Specify exactly one scope: --repo, --org, or --user (or use --all-repositories explicitly).", file=sys.stderr)
         raise SystemExit(2)
     provider = str(config["provider"])
     if provider not in {"claude", "codex", "omp"}:
@@ -148,9 +183,20 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         raise SystemExit(2)
     if not config["target"]:
         config["target"] = f"reviewer-{provider}"
+    required_checks = config["required_checks"]
+    if not isinstance(required_checks, bool):
+        normalized_required_checks = str(required_checks).lower()
+        if normalized_required_checks not in {"true", "false"}:
+            print("PR_WATCH_REQUIRED_CHECKS must be true or false.", file=sys.stderr)
+            raise SystemExit(2)
+        config["required_checks"] = normalized_required_checks == "true"
     limit = str(config["limit"])
     if not re.fullmatch(r"[1-9][0-9]*", limit):
         print("--limit must be a positive integer.", file=sys.stderr)
+        raise SystemExit(2)
+    max_dispatches = str(config["max_dispatches"])
+    if not re.fullmatch(r"[1-9][0-9]*", max_dispatches):
+        print("--max-dispatches must be a positive integer.", file=sys.stderr)
         raise SystemExit(2)
     config["timeout"] = parse_duration(config["timeout_minutes"], config["timeout_seconds"], 35791394, 2147483647, "--timeout", minute_label="--timeout-minutes")
     config["jitter"] = parse_duration(config["jitter_minutes"], config["jitter_seconds"], 546, 32767, "--jitter", minute_label="--jitter-minutes")
@@ -159,6 +205,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         print(f"Notification hook is not executable: {hook}", file=sys.stderr)
         raise SystemExit(2)
     config["limit"] = int(limit)
+    config["max_dispatches"] = int(max_dispatches)
     return config
 
 
@@ -217,6 +264,30 @@ class ReviewRequestWatcher(PollingWatcher):
             args += ["--", str(self.config["search_query"])]
         return args
 
+    def direct_reviewer_login(self) -> tuple[bool, str, str]:
+        if self.config["review_requested"] != "@me":
+            return True, "", ""
+        result = self.run_command(["gh", "api", "user"], capture=True)
+        if result.returncode:
+            return False, "", result.stderr.strip() or "Could not resolve authenticated GitHub login"
+        try:
+            return True, authenticated_login(result.stdout), ""
+        except SafetyError as error:
+            return False, "", str(error)
+
+    def directly_requested(self, pr_url: str, login: str) -> tuple[bool, bool, str]:
+        try:
+            endpoint = requested_reviewers_endpoint(pr_url)
+        except SafetyError as error:
+            return False, False, str(error)
+        result = self.run_command(["gh", "api", endpoint], capture=True)
+        if result.returncode:
+            return False, False, result.stderr.strip() or "Could not read requested reviewers"
+        try:
+            return True, direct_reviewer_requested(result.stdout, login), ""
+        except SafetyError as error:
+            return False, False, str(error)
+
     def wait_before_dispatch(self) -> int:
         delay = cast(int, self.config["timeout"])
         jitter = cast(int, self.config["jitter"])
@@ -229,6 +300,32 @@ class ReviewRequestWatcher(PollingWatcher):
                 raise subprocess.CalledProcessError(result.returncode, ["sleep", str(delay)])
         return delay
 
+    def required_checks_pass(self, pr_url: str) -> tuple[bool, bool, str]:
+        result = self.run_command(
+            ["gh", "pr", "checks", pr_url, "--required", "--json", "bucket"],
+            capture=True,
+        )
+        if any(
+            message in result.stderr
+            for message in ("no checks reported on", "no required checks reported on")
+        ):
+            return True, True, ""
+        if result.returncode:
+            error = result.stderr.strip() or "Could not read required CI checks"
+            return False, False, error
+        try:
+            checks = json.loads(result.stdout)
+        except (TypeError, json.JSONDecodeError):
+            checks = None
+        if isinstance(checks, list):
+            satisfied = all(
+                isinstance(check, dict) and check.get("bucket") in {"pass", "skipping"}
+                for check in checks
+            )
+            return True, satisfied, "" if satisfied else "Required CI checks have not passed"
+        error = result.stderr.strip() or "Could not read required CI checks"
+        return False, False, error
+
     def dispatch_once(self) -> bool:
         search_args = self.search_args()
         ok, pr_urls, error = self.gh_text(search_args)
@@ -236,9 +333,26 @@ class ReviewRequestWatcher(PollingWatcher):
             self.write_heartbeat("failure", error)
             self.record_event("failed", "", "", error)
             return False
+        ok, direct_login, error = self.direct_reviewer_login()
+        if not ok:
+            self.write_heartbeat("failure", error)
+            self.record_event("failed", "", "", error)
+            return False
+        dispatched = 0
         for pr_url in pr_urls.splitlines():
+            if dispatched >= cast(int, self.config["max_dispatches"]):
+                break
             if not pr_url:
                 continue
+            if direct_login:
+                ok, requested, error = self.directly_requested(pr_url, direct_login)
+                if not ok:
+                    self.write_heartbeat("failure", error)
+                    self.record_event("failed", pr_url, "", error)
+                    return False
+                if not requested:
+                    self.record_event("skipped", pr_url, "", "Review is requested from a team, not directly from @me")
+                    continue
             ok, head_oid, error = self.gh_text(["gh", "pr", "view", pr_url, "--json", "headRefOid", "--jq", ".headRefOid"])
             if not ok:
                 self.write_heartbeat("failure", error)
@@ -263,18 +377,60 @@ class ReviewRequestWatcher(PollingWatcher):
                     return False
                 if self.already_dispatched(pr_url, head_oid):
                     continue
+            if cast(bool, self.config["required_checks"]):
+                ok, checks_passed, error = self.required_checks_pass(pr_url)
+                if not ok:
+                    self.write_heartbeat("failure", error)
+                    self.record_event("failed", pr_url, head_oid, error)
+                    return False
+                if not checks_passed:
+                    self.record_event("skipped", pr_url, head_oid, error)
+                    continue
+                ok, checked_head_oid, error = self.gh_text(
+                    ["gh", "pr", "view", pr_url, "--json", "headRefOid", "--jq", ".headRefOid"]
+                )
+                if not ok:
+                    self.write_heartbeat("failure", error)
+                    self.record_event("failed", pr_url, head_oid, error)
+                    return False
+                if checked_head_oid != head_oid:
+                    self.record_event("skipped", pr_url, head_oid, "Head changed while checking required CI checks")
+                    continue
+            if direct_login:
+                ok, requested, error = self.directly_requested(pr_url, direct_login)
+                if not ok:
+                    self.write_heartbeat("failure", error)
+                    self.record_event("failed", pr_url, head_oid, error)
+                    return False
+                if not requested:
+                    self.record_event("skipped", pr_url, head_oid, "Direct @me review request was removed before dispatch")
+                    continue
             self.record_event("discovered", pr_url, head_oid)
             dispatch_args = ["--pr", pr_url, "--instructions", str(self.config["instructions"]),
                              "--provider", str(self.config["provider"]), "--target", str(self.config["target"]),
                              "--state-dir", str(self.state_dir), "--head-oid", head_oid]
             if self.config["hook"]:
                 dispatch_args += ["--hook", str(self.config["hook"])]
+            if direct_login:
+                dispatch_args += ["--direct-reviewer", direct_login]
+            if self.config["all_repositories"]:
+                dispatch_args += ["--all-repositories"]
+            elif self.repository:
+                dispatch_args += ["--repo", self.repository]
+            elif self.organization:
+                dispatch_args += ["--org", self.organization]
+            else:
+                dispatch_args += ["--user", self.user]
             city = env_default("GC_CITY", os.getcwd())
             result = self.run_command([os.path.join(city, "scripts", "dispatch-review.sh")] + dispatch_args)
+            if result.returncode == 75:
+                self.record_event("skipped", pr_url, head_oid, "Hourly review dispatch budget exhausted")
+                break
             if result.returncode:
                 self.write_heartbeat("failure", f"Review dispatch failed for {pr_url}")
                 return False
             self.mark_dispatched(pr_url, head_oid)
+            dispatched += 1
         self.write_heartbeat("success")
         return True
 

@@ -73,6 +73,38 @@ def repository_from_pr(pr_url: str) -> str:
     return canonicalize_pr_url(pr_url).removeprefix("https://github.com/").split("/pull/", 1)[0]
 
 
+def requested_reviewers_endpoint(pr_url: str) -> str:
+    path = canonicalize_pr_url(pr_url).removeprefix("https://github.com/")
+    repository, number = path.split("/pull/", 1)
+    return f"repos/{repository}/pulls/{number}/requested_reviewers"
+
+
+def authenticated_login(response_text: str) -> str:
+    try:
+        response = json.loads(response_text)
+    except (TypeError, json.JSONDecodeError):
+        response = None
+    login = response.get("login") if isinstance(response, dict) else None
+    if not isinstance(login, str) or not OWNER_PATTERN.fullmatch(login):
+        raise SafetyError("GitHub returned an invalid authenticated login")
+    return login
+
+
+def direct_reviewer_requested(response_text: str, login: str) -> bool:
+    if not OWNER_PATTERN.fullmatch(login):
+        raise SafetyError("Direct reviewer must be a valid GitHub login")
+    try:
+        response = json.loads(response_text)
+    except (TypeError, json.JSONDecodeError):
+        response = None
+    users = response.get("users") if isinstance(response, dict) else None
+    if not isinstance(users, list) or not all(
+        isinstance(user, dict) and isinstance(user.get("login"), str) for user in users
+    ):
+        raise SafetyError("GitHub returned malformed requested reviewers")
+    return any(str(user.get("login", "")).lower() == login.lower() for user in users)
+
+
 def configured_scope(env: Mapping[str, str] | None = None) -> tuple[str, str]:
     values = os.environ if env is None else env
     configured = [(name, values.get(name, "").strip()) for name in SCOPE_VARS]
@@ -166,10 +198,13 @@ def reserve_dispatch_and_issue_authorization(
     pr_url: str,
     scope: str,
     *,
+    direct_reviewer: str = "",
     now: float | None = None,
     env: Mapping[str, str] | None = None,
 ) -> str:
     canonical = canonicalize_pr_url(pr_url)
+    if direct_reviewer and not OWNER_PATTERN.fullmatch(direct_reviewer):
+        raise SafetyError("Direct reviewer must be a valid GitHub login")
     current = time.time() if now is None else now
     with safety_lock(env) as directory:
         if emergency_active(env):
@@ -196,6 +231,7 @@ def reserve_dispatch_and_issue_authorization(
         authorizations[token] = {
             "pr_url": canonical,
             "scope": scope,
+            "direct_reviewer": direct_reviewer.lower(),
             "issued_at": current,
             "expires_at": current + AUTHORIZATION_TTL_SECONDS,
             "consumed": False,
@@ -208,6 +244,7 @@ def consume_authorization(
     token: str,
     pr_url: str,
     *,
+    direct_reviewer: str = "",
     now: float | None = None,
     env: Mapping[str, str] | None = None,
 ) -> str:
@@ -232,6 +269,8 @@ def consume_authorization(
             raise SafetyError("Review authorization has expired")
         if record.get("pr_url") != canonical:
             raise SafetyError("Review authorization is bound to a different PR")
+        if str(record.get("direct_reviewer", "")) != direct_reviewer.lower():
+            raise SafetyError("Review authorization is bound to a different direct reviewer")
         scope = str(record.get("scope", ""))
         values = publication_environment(env)
         configured = [name for name in SCOPE_VARS if values.get(name, "").strip()]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -121,6 +122,100 @@ class ReviewSafetyTests(unittest.TestCase):
                 run.assert_called_once_with(["gh", "pr", "review", CANONICAL, "--comment", "hello"], check=False)
             with self.assertRaises(review_safety.SafetyError):
                 publish_review.parse_args(["--bad", "x", "--"])
+
+    def test_authorization_binds_direct_reviewer(self) -> None:
+        with tempfile.TemporaryDirectory() as city:
+            environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
+            token = review_safety.reserve_dispatch_and_issue_authorization(
+                CANONICAL,
+                "repository:acme/widgets",
+                direct_reviewer="Brett",
+                now=100,
+                env=environment,
+            )
+            with self.assertRaises(review_safety.SafetyError):
+                review_safety.consume_authorization(
+                    token, CANONICAL, direct_reviewer="someone-else", now=101, env=environment
+                )
+
+    def test_publish_rechecks_bound_direct_reviewer(self) -> None:
+        with tempfile.TemporaryDirectory() as city:
+            environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
+            token = review_safety.reserve_dispatch_and_issue_authorization(
+                CANONICAL,
+                "repository:acme/widgets",
+                direct_reviewer="brett",
+                now=100,
+                env=environment,
+            )
+            api_result = subprocess.CompletedProcess(
+                [], 0, '{"users":[{"login":"Brett"}],"teams":[]}', ""
+            )
+            review_result = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                review_safety.time, "time", return_value=101
+            ), mock.patch.object(
+                publish_review.subprocess, "run", side_effect=[api_result, review_result]
+            ) as run:
+                self.assertEqual(
+                    publish_review.main(
+                        [
+                            "--authorization",
+                            token,
+                            "--pr",
+                            PR,
+                            "--direct-reviewer",
+                            "brett",
+                            "--",
+                            "--comment",
+                            "hello",
+                        ]
+                    ),
+                    0,
+                )
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(
+                run.call_args_list[0].args[0],
+                ["gh", "api", "repos/acme/widgets/pulls/7/requested_reviewers"],
+            )
+            self.assertEqual(
+                run.call_args_list[1].args[0],
+                ["gh", "pr", "review", CANONICAL, "--comment", "hello"],
+            )
+
+    def test_publish_rejects_removed_direct_request(self) -> None:
+        with tempfile.TemporaryDirectory() as city:
+            environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
+            token = review_safety.reserve_dispatch_and_issue_authorization(
+                CANONICAL,
+                "repository:acme/widgets",
+                direct_reviewer="brett",
+                now=100,
+                env=environment,
+            )
+            api_result = subprocess.CompletedProcess(
+                [], 0, '{"users":[],"teams":[{"slug":"developers"}]}', ""
+            )
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                review_safety.time, "time", return_value=101
+            ), mock.patch.object(publish_review.subprocess, "run", return_value=api_result) as run:
+                self.assertEqual(
+                    publish_review.main(
+                        [
+                            "--authorization",
+                            token,
+                            "--pr",
+                            PR,
+                            "--direct-reviewer",
+                            "brett",
+                            "--",
+                            "--comment",
+                            "hello",
+                        ]
+                    ),
+                    review_safety.SAFETY_EXIT_CODE,
+                )
+            run.assert_called_once()
 
 
 if __name__ == "__main__":

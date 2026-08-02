@@ -225,7 +225,77 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(config["timeout"], 120)
         self.assertEqual(config["jitter"], 5)
         self.assertEqual(config["review_requested"], "")
+        self.assertTrue(config["required_checks"])
         self.assertEqual(config["target"], "reviewer-codex")
+
+    def test_required_checks_default_on_and_can_be_disabled(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            config = watch_review_requests.parse_args(["--repo", "acme/widgets"])
+            disabled = watch_review_requests.parse_args(
+                ["--repo", "acme/widgets", "--no-required-checks"]
+            )
+        assert config is not None and disabled is not None
+        self.assertTrue(config["required_checks"])
+        self.assertFalse(disabled["required_checks"])
+
+        with mock.patch.dict(
+            os.environ,
+            {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_REQUIRED_CHECKS": "false"},
+            clear=True,
+        ):
+            configured = watch_review_requests.parse_args([])
+        assert configured is not None
+        self.assertFalse(configured["required_checks"])
+
+    def test_required_checks_classify_github_results(self) -> None:
+        config: dict[str, object] = {
+            "repository": "acme/widgets",
+            "organization": "",
+            "user": "",
+            "state_dir": ".pr-watch",
+            "instructions": "review",
+            "provider": "codex",
+            "target": "reviewer-codex",
+        }
+        watcher = watch_review_requests.ReviewRequestWatcher(config)
+        cases = [
+            (subprocess.CompletedProcess([], 0, '[{"bucket":"pass"}]', ""), (True, True, "")),
+            (subprocess.CompletedProcess([], 0, '[{"bucket":"skipping"}]', ""), (True, True, "")),
+            (
+                subprocess.CompletedProcess([], 0, '[{"bucket":"pending"}]', ""),
+                (True, False, "Required CI checks have not passed"),
+            ),
+            (
+                subprocess.CompletedProcess([], 0, '[{"bucket":"fail"},{"bucket":"cancel"}]', ""),
+                (True, False, "Required CI checks have not passed"),
+            ),
+            (
+                subprocess.CompletedProcess([], 1, "", "no required checks reported on the 'main' branch\n"),
+                (True, True, ""),
+            ),
+            (
+                subprocess.CompletedProcess([], 1, "", "no checks reported on the 'main' branch\n"),
+                (True, True, ""),
+            ),
+            (
+                subprocess.CompletedProcess([], 1, "", "GraphQL: Resource not accessible\n"),
+                (False, False, "GraphQL: Resource not accessible"),
+            ),
+            (
+                subprocess.CompletedProcess(
+                    [], 1, '[{"bucket":"pass"}]', "GraphQL: partial response\n"
+                ),
+                (False, False, "GraphQL: partial response"),
+            ),
+        ]
+        for result, expected in cases:
+            with self.subTest(result=result), mock.patch.object(
+                watcher, "run_command", return_value=result
+            ):
+                self.assertEqual(
+                    watcher.required_checks_pass("https://github.com/acme/widgets/pull/1"),
+                    expected,
+                )
 
     def test_interval_options_are_rejected(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stderr(io.StringIO()):
@@ -243,6 +313,7 @@ class WatcherTests(unittest.TestCase):
         environments = [
             {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_PROVIDER": "invalid"},
             {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_LIMIT": "0"},
+            {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_REQUIRED_CHECKS": "sometimes"},
             {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_ORGANIZATION": "acme"},
             {
                 "PR_WATCH_REPOSITORY": "acme/widgets",
@@ -258,9 +329,13 @@ class WatcherTests(unittest.TestCase):
                     watch_review_requests.parse_args([])
                 self.assertEqual(error.exception.code, 2)
 
-    def test_no_scope_searches_all_accessible_review_requests(self) -> None:
+    def test_no_scope_is_rejected_and_global_requires_explicit_flag(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                watch_review_requests.parse_args([])
+        self.assertEqual(error.exception.code, 2)
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True):
-            config = watch_review_requests.parse_args(["--state-dir", directory])
+            config = watch_review_requests.parse_args(["--all-repositories", "--state-dir", directory])
         assert config is not None
         args = watch_review_requests.ReviewRequestWatcher(config).search_args()
         self.assertEqual(config["review_requested"], "@me")
@@ -313,7 +388,7 @@ class WatcherTests(unittest.TestCase):
 class OwnedPRWatcherTests(unittest.TestCase):
     def test_args_default_to_babysitter_and_strip_reviewer_at(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True):
-            config = watch_owned_prs.parse_args(["--reviewer", "@octocat"])
+            config = watch_owned_prs.parse_args(["--all-repositories", "--reviewer", "@octocat"])
         self.assertEqual(config["reviewer"], "octocat")
         self.assertEqual(config["target"], "babysitter-codex")
         self.assertTrue(str(config["state_dir"]).endswith(".pr-watch/owned-prs"))

@@ -15,6 +15,10 @@ required = true
 description = "Single-use authorization issued by the review dispatcher"
 required = true
 
+[vars.direct_reviewer]
+description = "Directly requested GitHub user required at publication time"
+default = ""
+
 [vars.review_instructions]
 description = "Additional review criteria supplied by the watcher caller"
 default = "Review for correctness, security, regressions, and missing tests."
@@ -38,7 +42,7 @@ description = """
 Review {{pr_url}} and publish the review on GitHub.
 
 Publication is authorized only through:
-`$GC_CITY/scripts/publish-review.sh --authorization {{review_authorization}} --pr {{pr_url}} -- [gh pr review flags]`.
+`$GC_CITY/scripts/publish-review.sh --authorization {{review_authorization}} --pr {{pr_url}} --direct-reviewer {{direct_reviewer}} -- [gh pr review flags]`.
 Never invoke `gh pr review` directly.
 
 Requested reviewer provider: {{provider}}
