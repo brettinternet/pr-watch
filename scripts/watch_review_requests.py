@@ -14,16 +14,18 @@ from typing import cast
 from watcher_runtime import PollingWatcher
 
 
-USAGE = """Usage: scripts/watch-review-requests.sh (--repo OWNER/REPO | --org ORG | --user USER) [options]
+USAGE = """Usage: scripts/watch-review-requests.sh [--repo OWNER/REPO | --org ORG | --user USER] [options]
 
 Finds open pull requests matching the configured review-requested filter,
 dispatches each head revision and review policy once to Gas City, and records
 local dispatch state.
 
-Scope (exactly one required):
+Scope (optional; at most one):
   --repo OWNER/REPO         One repository (PR_WATCH_REPOSITORY)
   --org ORG                 Repositories owned by an organization (PR_WATCH_ORGANIZATION)
   --user USER               Repositories owned by a user (PR_WATCH_USER)
+
+With no scope, searches all repositories accessible to the authenticated user.
 
 Options:
   --review-requested USER   Filter by requested reviewer (PR_WATCH_REVIEW_REQUESTED; default: @me)
@@ -80,6 +82,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "--timeout-minutes": "timeout_minutes", "--jitter": "jitter_seconds",
         "--jitter-minutes": "jitter_minutes", "--limit": "limit",
     }
+    cli_scope = ""
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -98,6 +101,11 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         if i + 1 >= len(argv):
             print(f"missing value for {arg}", file=sys.stderr)
             raise SystemExit(2)
+        if arg in {"--repo", "--org", "--user"}:
+            if cli_scope and cli_scope != arg:
+                print("Specify at most one scope: --repo, --org, or --user.", file=sys.stderr)
+                raise SystemExit(2)
+            cli_scope = arg
         config[key] = argv[i + 1]
         if arg == "--repo":
             config["organization"] = config["user"] = ""
@@ -131,8 +139,8 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
     elif not config["instructions"]:
         config["instructions"] = "Review for correctness, security, regressions, and missing tests."
     scopes = [config["repository"], config["organization"], config["user"]]
-    if sum(bool(scope) for scope in scopes) != 1:
-        print("Specify exactly one scope: --repo, --org, or --user.", file=sys.stderr)
+    if sum(bool(scope) for scope in scopes) > 1:
+        print("Specify at most one scope: --repo, --org, or --user.", file=sys.stderr)
         raise SystemExit(2)
     provider = str(config["provider"])
     if provider not in {"claude", "codex", "omp"}:
@@ -203,7 +211,7 @@ class ReviewRequestWatcher(PollingWatcher):
             args += ["--repo", self.repository]
         elif self.organization:
             args += ["--owner", self.organization]
-        else:
+        elif self.user:
             args += ["--owner", self.user]
         if self.config["search_query"]:
             args += ["--", str(self.config["search_query"])]

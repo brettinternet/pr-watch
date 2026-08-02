@@ -210,10 +210,11 @@ class WatcherTests(unittest.TestCase):
                 "draft:false",
                 "--no-review-requested",
             ]
-            with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch.dict(os.environ, {"PR_WATCH_REPOSITORY": "ambient/ignored"}, clear=True):
                 config = watch_review_requests.parse_args(argv)
         assert config is not None
         self.assertEqual(config["organization"], "acme")
+        self.assertEqual(config["repository"], "")
         self.assertEqual(config["instructions"], "Review concurrency.")
         self.assertEqual(config["timeout"], 120)
         self.assertEqual(config["jitter"], 5)
@@ -226,10 +227,17 @@ class WatcherTests(unittest.TestCase):
                 watch_review_requests.parse_args(["--repo", "acme/widgets", "--interval", "5"])
         self.assertEqual(error.exception.code, 2)
 
+    def test_multiple_cli_scopes_are_rejected(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                watch_review_requests.parse_args(["--repo", "acme/widgets", "--org", "acme"])
+        self.assertEqual(error.exception.code, 2)
+
     def test_parse_args_rejects_conflicts_and_invalid_values(self) -> None:
         environments = [
             {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_PROVIDER": "invalid"},
             {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_LIMIT": "0"},
+            {"PR_WATCH_REPOSITORY": "acme/widgets", "PR_WATCH_ORGANIZATION": "acme"},
             {
                 "PR_WATCH_REPOSITORY": "acme/widgets",
                 "PR_WATCH_INSTRUCTIONS": "one",
@@ -243,6 +251,15 @@ class WatcherTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as error:
                     watch_review_requests.parse_args([])
                 self.assertEqual(error.exception.code, 2)
+
+    def test_no_scope_searches_all_accessible_review_requests(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True):
+            config = watch_review_requests.parse_args(["--state-dir", directory])
+        assert config is not None
+        args = watch_review_requests.ReviewRequestWatcher(config).search_args()
+        self.assertEqual(config["review_requested"], "@me")
+        self.assertNotIn("--repo", args)
+        self.assertNotIn("--owner", args)
 
     def test_search_args_cover_user_filter_and_query(self) -> None:
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True):
@@ -290,10 +307,31 @@ class WatcherTests(unittest.TestCase):
 class OwnedPRWatcherTests(unittest.TestCase):
     def test_args_default_to_babysitter_and_strip_reviewer_at(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True):
-            config = watch_owned_prs.parse_args(["--repo", "acme/widgets", "--reviewer", "@octocat"])
+            config = watch_owned_prs.parse_args(["--reviewer", "@octocat"])
         self.assertEqual(config["reviewer"], "octocat")
         self.assertEqual(config["target"], "babysitter-codex")
         self.assertTrue(str(config["state_dir"]).endswith(".pr-watch/owned-prs"))
+        args = watch_owned_prs.OwnedPRWatcher(config).search_args("brett")
+        query = next(arg for arg in args if arg.startswith("searchQuery="))
+        self.assertIn("author:brett", query)
+        self.assertNotIn("repo:", query)
+        self.assertNotIn("org:", query)
+        self.assertNotIn("user:", query)
+
+    def test_args_reject_multiple_environment_scopes(self) -> None:
+        environment = {
+            "PR_WATCH_REPOSITORY": "acme/widgets",
+            "PR_WATCH_ORGANIZATION": "acme",
+        }
+        with mock.patch.dict(os.environ, environment, clear=True), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                watch_owned_prs.parse_args([])
+        self.assertEqual(error.exception.code, 2)
+
+        with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                watch_owned_prs.parse_args(["--repo", "acme/widgets", "--user", "octocat"])
+        self.assertEqual(error.exception.code, 2)
 
     def test_search_is_for_authenticated_author_and_includes_drafts(self) -> None:
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True):

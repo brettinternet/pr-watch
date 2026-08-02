@@ -56,6 +56,9 @@ if [[ $1 == api && $2 == user ]]; then
   exit 0
 fi
 if [[ $1 == api && $2 == graphql ]]; then
+  if [[ -n ${GH_GRAPHQL_LOG:-} ]]; then
+    printf '%s\n' "$*" >>"$GH_GRAPHQL_LOG"
+  fi
   printf '%s\n' \
     'https://github.com/acme/widgets/pull/1' \
     'https://github.com/acme/widgets/pull/2'
@@ -334,10 +337,15 @@ grep -Fq -- 'reviewer-omp pr-review' "$gc_log"
 PATH="$tmp/bin:$PATH" \
 GC_CITY="$root" \
 GC_LOG="$tmp/babysit-gc.log" \
+GH_GRAPHQL_LOG="$tmp/global-babysit-search.log" \
 "$root/scripts/watch-owned-prs.sh" \
-  --repo acme/widgets \
   --state-dir "$tmp/babysit-state" \
   --reviewer @octocat
+grep -Fq -- 'author:brett' "$tmp/global-babysit-search.log"
+if grep -Eq -- '(repo|org|user):' "$tmp/global-babysit-search.log"; then
+  printf 'Global babysit search unexpectedly included an owner scope.\n' >&2
+  exit 1
+fi
 PATH="$tmp/bin:$PATH" \
 GC_CITY="$root" \
 GC_LOG="$tmp/babysit-gc.log" \
@@ -448,13 +456,22 @@ EOF
 chmod +x "$tmp/status-bin"/*
 printf '%s\n' $'https://github.com/acme/widgets/pull/1\thead-1\tlegacy-policy' >"$tmp/status-state/dispatched-prs"
 jq -cn --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{timestamp:$timestamp,status:"success"}' >"$tmp/status-state/heartbeat.json"
-PATH="$tmp/status-bin:$PATH" STATUS_SEARCH_LOG="$tmp/status-default-search.log" "$root/scripts/status-review-requests.sh" --repo acme/widgets --state-dir "$tmp/status-state" --json >"$tmp/status.json"
+PATH="$tmp/status-bin:$PATH" STATUS_SEARCH_LOG="$tmp/status-default-search.log" "$root/scripts/status-review-requests.sh" --state-dir "$tmp/status-state" --json >"$tmp/status.json"
 grep -Fq -- '--review-requested @me' "$tmp/status-default-search.log"
+if grep -Eq -- ' --(repo|owner)( |$)' "$tmp/status-default-search.log"; then
+  printf 'Global status search unexpectedly included an owner scope.\n' >&2
+  exit 1
+fi
 test "$(jq -r '.pull_requests[0].review_state' "$tmp/status.json")" = reviewed
 test "$(jq -r '.pull_requests[0].readiness.reason' "$tmp/status.json")" = checks_failed
 test "$(jq -r '.pull_requests[1].readiness.reason' "$tmp/status.json")" = draft
 test "$(jq -r '.pull_requests[0].dispatch.legacy' "$tmp/status.json")" = true
 test "$(jq -r '.gas_city.sessions.ok' "$tmp/status.json")" = true
+if PATH="$tmp/status-bin:$PATH" PR_WATCH_REPOSITORY=acme/widgets PR_WATCH_ORGANIZATION=acme \
+  "$root/scripts/status-review-requests.sh" --state-dir "$tmp/status-state" --json; then
+  printf 'Status accepted multiple environment scopes.\n' >&2
+  exit 1
+fi
 PATH="$tmp/status-bin:$PATH" PR_WATCH_HEARTBEAT_STALE_AFTER= PR_WATCH_LIMIT= STATUS_SEARCH_LOG="$tmp/status-empty-defaults-search.log" "$root/scripts/status-review-requests.sh" --repo acme/widgets --state-dir "$tmp/status-state" --json >"$tmp/status-empty-defaults.json"
 grep -Fq -- '--limit 30' "$tmp/status-empty-defaults-search.log"
 test "$(jq -r '.review_request_watcher.status' "$tmp/status-empty-defaults.json")" = success
@@ -517,8 +534,11 @@ if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/dispatch-review.sh" --pr
   exit 1
 fi
 
-if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/watch-review-requests.sh" --state-dir "$tmp/state"; then
-  printf 'Watcher accepted a missing scope.\n' >&2
+PATH="$tmp/bin:$PATH" GC_CITY="$root" GC_LOG="$tmp/global-review-gc.log" GH_SEARCH_LOG="$tmp/global-review-search.log" \
+  "$root/scripts/watch-review-requests.sh" --state-dir "$tmp/global-review-state"
+grep -Fq -- '--review-requested @me' "$tmp/global-review-search.log"
+if grep -Eq -- ' --(repo|owner)( |$)' "$tmp/global-review-search.log"; then
+  printf 'Global review search unexpectedly included an owner scope.\n' >&2
   exit 1
 fi
 
@@ -530,18 +550,21 @@ test "$(jq -r .status "$tmp/failed-search/heartbeat.json")" = failure
 
 order_city="$tmp/order-city"
 mkdir -p "$order_city/scripts"
-PR_WATCH_REPOSITORY=ambient/ignored GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" review
 cat >"$order_city/scripts/watch-review-requests.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$PWD" "$GC_CITY" "$PR_WATCH_REPOSITORY" >"$GC_CITY_PATH/order-run.log"
+printf '%s\n' "$PWD" "$GC_CITY" "${PR_WATCH_REPOSITORY:-}" >"$GC_CITY_PATH/order-run.log"
 EOF
 cat >"$order_city/scripts/watch-owned-prs.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$PWD" "$GC_CITY" "$PR_WATCH_REPOSITORY" >"$GC_CITY_PATH/order-run.log"
+printf '%s\n' "$PWD" "$GC_CITY" "${PR_WATCH_REPOSITORY:-}" >"$GC_CITY_PATH/order-run.log"
 EOF
 chmod +x "$order_city/scripts/watch-review-requests.sh" "$order_city/scripts/watch-owned-prs.sh"
+PR_WATCH_REPOSITORY=ambient/ignored GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" review
+test "$(sed -n '1p' "$order_city/order-run.log")" = "$order_city"
+test "$(sed -n '2p' "$order_city/order-run.log")" = "$order_city"
+test -z "$(sed -n '3p' "$order_city/order-run.log")"
 printf '%s\n' 'PR_WATCH_REPOSITORY=acme/widgets' >"$order_city/.env"
 GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" review
 test "$(sed -n '1p' "$order_city/order-run.log")" = "$order_city"

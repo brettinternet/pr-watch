@@ -21,10 +21,11 @@ DETAIL_FIELDS = (
 
 def usage() -> str:
     return (
-        "Usage: scripts/status-review-requests.sh (--repo OWNER/REPO | --org ORG | --user USER) "
+        "Usage: scripts/status-review-requests.sh [--repo OWNER/REPO | --org ORG | --user USER] "
         "[--review-requested USER | --no-review-requested] [--search-query QUERY] "
         "[--state-dir PATH] [--stale-after SECONDS] [--json]\n"
-        "Show review-requested PR pipeline and merge-readiness status."
+        "Show review-requested PR pipeline and merge-readiness status.\n"
+        "With no scope, search all repositories accessible to the authenticated user."
     )
 
 
@@ -193,8 +194,8 @@ def main(argv: list[str]) -> int:
     stale_after_value = args.stale_after if args.stale_after is not None else (env.get("PR_WATCH_HEARTBEAT_STALE_AFTER") or "900")
 
     scopes = [value for value in (repository, organization, user) if value]
-    if len(scopes) != 1:
-        print("Specify exactly one scope: --repo, --org, or --user.", file=sys.stderr)
+    if len(scopes) > 1:
+        print("Specify at most one scope: --repo, --org, or --user.", file=sys.stderr)
         return 2
     if not str(stale_after_value).isdigit():
         print("--stale-after must be a non-negative integer.", file=sys.stderr)
@@ -209,7 +210,7 @@ def main(argv: list[str]) -> int:
         search_args.extend(["--repo", repository])
     elif organization:
         search_args.extend(["--owner", organization])
-    else:
+    elif user:
         search_args.extend(["--owner", user])
     if search_query:
         search_args.extend(["--", search_query])

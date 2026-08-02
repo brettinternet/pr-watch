@@ -21,7 +21,7 @@ Never put GitHub, provider, or Pushover secrets in tracked files. `.env` is the 
 cp example.env .env
 ```
 
-Set exactly one scope in `.env`:
+By default, both watchers search every repository accessible to the authenticated `gh` user. To narrow them, set at most one scope in `.env`:
 
 ```dotenv
 # One repository
@@ -44,16 +44,16 @@ gh auth login
 task review:once
 ```
 
-`task init` creates any missing local Gas City and Beads state. Once `task` is available, `:once` and `:dispatch` accept explicit CLI arguments. The `:watch` tasks load persistent scope and behavior from `.env`, start Gas City, manually trigger the matching cooldown order once, and return; Gas City owns the five-minute recurrence. Use `task city:start` and `task city:stop` when you want to manage the supervisor explicitly.
+`task init` creates any missing local Gas City and Beads state. Once `task` is available, `:once` and `:dispatch` accept explicit CLI arguments. The `:watch` tasks load persistent filters and behavior from `.env`, start Gas City, manually trigger the matching cooldown order once, and return; Gas City owns the five-minute recurrence. Use `task city:start` and `task city:stop` when you want to manage the supervisor explicitly.
 
-To start babysitters for your own open PRs in the same scope:
+To start babysitters for your open PRs across all accessible repositories:
 
 ```sh
-task babysit:once -- --repo OWNER/REPOSITORY --reviewer REVIEWER
+task babysit:once
 task babysit:watch
 ```
 
-Omit `--reviewer` to clear current CI and feedback without requesting or waiting for a specific reviewer. Draft PRs are included deliberately. Each PR/policy is dispatched once; the assigned babysitter loops until ready-to-merge or genuinely human-blocked.
+The author defaults to the authenticated `gh` user. Add `--reviewer REVIEWER` to request and await a specific reviewer, or omit it to clear current CI and feedback without waiting for approval. Draft PRs are included deliberately. Each PR/policy is dispatched once; the assigned babysitter loops until ready-to-merge or genuinely human-blocked.
 
 ## Common workflows
 
@@ -94,7 +94,7 @@ task review:once -- --repo OWNER/REPOSITORY --review-requested USER_OR_TEAM
 task review:once -- --repo OWNER/REPOSITORY --no-review-requested
 ```
 
-The equivalent environment variable is `PR_WATCH_REVIEW_REQUESTED` and defaults to `@me`. Set it to an empty value to watch all matching open PRs in the selected scope. The same setting applies to `task review:status`.
+The equivalent environment variable is `PR_WATCH_REVIEW_REQUESTED` and defaults to `@me`. Set it to an empty value to watch all matching open PRs across the global search or optional scope. The same setting applies to `task review:status`.
 
 ### Add GitHub search qualifiers
 
@@ -106,7 +106,7 @@ task review:once -- \
   --search-query 'created:>=2026-08-01T00:00:00-06:00 draft:false'
 ```
 
-The query is an additional constraint; the watcher still enforces open state, the configured review-requested filter, and the selected scope. The same query applies to delayed revalidation and `task review:status`.
+The query is an additional constraint; the watcher still enforces open state, the configured review-requested filter, and any configured scope. The same query applies to delayed revalidation and `task review:status`.
 
 ### Dispatch one PR directly
 
@@ -387,12 +387,13 @@ Notification hooks are trusted local executables and receive the PR URL through 
 ## Configuration reference
 
 CLI flags override their matching environment variables.
+When all three scope variables are unset, both watchers search all accessible repositories.
 
 | Environment variable              | Purpose                                                            | Default                                               |
 | --------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------- |
-| `PR_WATCH_REPOSITORY`             | Scope one `OWNER/REPOSITORY`.                                      | —                                                     |
-| `PR_WATCH_ORGANIZATION`           | Scope repositories owned by an organization.                       | —                                                     |
-| `PR_WATCH_USER`                   | Scope repositories owned by a user.                                | —                                                     |
+| `PR_WATCH_REPOSITORY`             | Optionally scope one `OWNER/REPOSITORY`.                           | —                                                     |
+| `PR_WATCH_ORGANIZATION`           | Optionally scope repositories owned by an organization.            | —                                                     |
+| `PR_WATCH_USER`                   | Optionally scope repositories owned by a user.                     | —                                                     |
 | `PR_WATCH_REVIEW_REQUESTED`       | Filter by requested reviewer; empty watches all matching PRs.      | `@me`                                                 |
 | `PR_WATCH_SEARCH_QUERY`           | Additional GitHub search qualifiers.                               | —                                                     |
 | `PR_WATCH_INSTRUCTIONS`           | Additional review criteria.                                        | Correctness, security, regressions, and missing tests |
@@ -461,10 +462,10 @@ Confirm the authenticated user and the exact GitHub search independently:
 
 ```sh
 gh api user --jq .login
-gh search prs --state open --review-requested @me --repo OWNER/REPOSITORY
+gh search prs --state open --review-requested @me
 ```
 
-Also confirm that exactly one repository, organization, or user scope is selected.
+If a repository, organization, or user scope is configured, confirm that it is accessible and that only one scope is selected.
 
 ### Watcher status is stale or failed
 
@@ -495,7 +496,7 @@ Prefer pushing a new commit or changing review criteria, which creates a new ide
 
 ## Workflow details
 
-1. The watcher runs `gh search prs --state open` within the selected scope, adding the configured review-requested filter (default `@me`) and search query when configured.
+1. The watcher runs `gh search prs --state open` across accessible repositories, narrowing to an optional scope and adding the configured review-requested filter (default `@me`) and search query when configured.
 2. It reads each current head SHA and skips an existing PR/head/policy dispatch identity.
 3. After any configured delay, it revalidates the review request and head.
 4. It dispatches the `pr-review` Gas City formula and durably records the returned workflow identifiers before running optional notifications.

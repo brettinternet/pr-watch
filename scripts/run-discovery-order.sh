@@ -12,7 +12,7 @@ if ! cd -- "$city_root"; then
 fi
 city_root=$PWD
 
-# Recurring scope is persistent configuration, not controller launch state.
+# Recurring filters come from persistent configuration, not controller launch state.
 unset PR_WATCH_REPOSITORY PR_WATCH_ORGANIZATION PR_WATCH_USER
 if [[ -f .env ]]; then
   set -a
@@ -32,12 +32,8 @@ for scope_var in PR_WATCH_REPOSITORY PR_WATCH_ORGANIZATION PR_WATCH_USER; do
     ((scope_count += 1))
   fi
 done
-if ((scope_count == 0)); then
-  printf '%s\n' 'No PR Watch scope is configured in .env; discovery order is idle.'
-  exit 0
-fi
 if ((scope_count > 1)); then
-  printf '%s\n' 'Configure exactly one of PR_WATCH_REPOSITORY, PR_WATCH_ORGANIZATION, or PR_WATCH_USER in .env.' >&2
+  printf '%s\n' 'Configure at most one of PR_WATCH_REPOSITORY, PR_WATCH_ORGANIZATION, or PR_WATCH_USER in .env.' >&2
   exit 2
 fi
 
