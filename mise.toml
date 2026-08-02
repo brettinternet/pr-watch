@@ -1,3 +1,6 @@
+[env]
+_.python.venv = { path = ".venv", create = true }
+
 [tools]
 bun = "latest"
 "github:gastownhall/gascity" = "latest"
@@ -5,7 +8,8 @@ gh = "latest"
 jq = "latest"
 lefthook = "latest"
 task = "latest"
+"npm:pyright" = "latest"
 
 [settings]
-disable_backends = ["asdf"]
-npm.bun = true
+npm.package_manager = "bun"
+pipx.uvx = true
