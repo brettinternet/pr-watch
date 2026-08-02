@@ -1,73 +1,383 @@
 # PR Watch
 
-Gas City watches GitHub pull requests requested for the authenticated `gh` user and routes each review to Claude, Codex, or OMP.
+PR Watch finds open GitHub pull requests where the authenticated `gh` user is requested as a reviewer and routes each current head revision to a Gas City reviewer powered by Codex, Claude, or OMP.
 
-## Setup
+It posts the review on GitHub, records durable dispatch and lifecycle evidence locally, and exposes text or JSON status suitable for remote monitoring.
+
+## Requirements
+
+- GitHub CLI authenticated as the reviewer: `gh auth login`
+- One supported reviewer provider authenticated locally: Codex, Claude, or OMP
+- `mise` with its shell integration active; the project configuration installs `task` and the remaining tools
+
+Never put GitHub, provider, or Pushover secrets in tracked files. `.env` is the intended local configuration file.
+
+## Quick start
 
 ```sh
 cp example.env .env
-# Set exactly one PR_WATCH_REPOSITORY, PR_WATCH_ORGANIZATION, or PR_WATCH_USER.
-gh auth login
-task init
-task city:start
 ```
 
-Authenticate the provider selected by `PR_WATCH_PROVIDER` before starting the city. Supported values are `claude`, `codex`, and `omp`; Codex is the default.
+Set exactly one scope in `.env`:
 
-Run one poll or keep polling:
+```dotenv
+# One repository
+PR_WATCH_REPOSITORY=OWNER/REPOSITORY
+
+# Or every repository in an organization
+# PR_WATCH_ORGANIZATION=ORGANIZATION
+
+# Or every repository owned by a user
+# PR_WATCH_USER=USER
+```
+
+Then initialize and run one poll:
+
+```sh
+mise trust
+mise install
+task init
+gh auth login
+task watch:once
+```
+
+`task watch:once`, `task watch`, and `task review` start Gas City automatically. Use `task city:start` and `task city:stop` when you want to manage it explicitly.
+
+## Common workflows
+
+### Dispatch everything currently requested in one repository
+
+```sh
+task watch:once -- --repo OWNER/REPOSITORY
+```
+
+The command returns after it discovers and dispatches every eligible PR returned by the poll, up to `--limit` (`30` by default).
+
+### Keep watching an organization
+
+```sh
+task watch -- --org ORGANIZATION --interval 120
+```
+
+This polls every two minutes. A failed poll is recorded and retried at the next interval rather than terminating the watcher.
+
+### Watch repositories owned by a user
+
+```sh
+task watch -- --user USER --limit 50
+```
+
+`--limit` is the maximum number of matching PRs considered during one poll; the default is `30`.
+
+### Dispatch one PR directly
+
+```sh
+task review -- --pr https://github.com/OWNER/REPOSITORY/pull/123
+```
+
+Direct dispatch is useful for testing or reviewing a PR that is not currently returned by the review-request search.
+
+### Select a reviewer provider
 
 ```sh
 task watch:once -- --repo OWNER/REPOSITORY --provider codex
-task watch -- --org ORGANIZATION --provider omp
+task watch:once -- --repo OWNER/REPOSITORY --provider claude
+task watch:once -- --repo OWNER/REPOSITORY --provider omp
 ```
 
-Inspect the current review pipeline and merge readiness (the JSON form is
-intended for remote dashboards and scripts):
+Codex is the default. Authenticate the selected provider before running the watcher. To route to a non-default Gas City agent, add `--target AGENT`.
+
+### Add review criteria
+
+```sh
+task watch:once -- \
+  --repo OWNER/REPOSITORY \
+  --instructions 'Prioritize authorization boundaries, migrations, and rollback safety.'
+```
+
+The criteria are included in the dispatch identity. Changing them causes the same PR head to be reviewed again under the new policy.
+
+### Delay reviews
+
+```sh
+task watch -- \
+  --repo OWNER/REPOSITORY \
+  --timeout 60 \
+  --jitter 30
+```
+
+This waits 60–90 seconds before each new dispatch. After waiting, the watcher confirms the review is still requested and uses the latest head SHA before dispatching. Timeout defaults to `0` and supports values through `2147483647`; jitter defaults to `0` and supports values through `32767`.
+
+### Inspect review and runner status
+
+Human-readable status:
 
 ```sh
 task status -- --repo OWNER/REPOSITORY
-task status -- --repo OWNER/REPOSITORY --json
 ```
 
-The status output joins GitHub's current PR/review/check data with local
-dispatch records and Gas City's health probe. `review_state` is `available`,
-`dispatched`, `reviewed`, `failed`, or `no_longer_requested`; previously
-dispatched PRs remain visible after their review request is cleared. `readiness`
-is reported separately with reasons such as `draft`, `conflicts`, `behind`,
-`merge_blocked`, `checks_failed`, or `checks_pending`.
-The watcher writes `.pr-watch/heartbeat.json`, `events.jsonl`, and
-`dispatches.jsonl`; a failed GitHub poll is retained in the heartbeat and shown
-as degraded status.
-
-Add review-specific criteria with `--instructions` or `PR_WATCH_INSTRUCTIONS`.
-
-## Review timing
-
-`PR_WATCH_REVIEW_TIMEOUT` is the base number of seconds to wait after discovery and before dispatching each new review. `PR_WATCH_REVIEW_JITTER` adds a uniformly chosen integer from `0` through its value. Both default to `0`; timeout accepts values through `2147483647`, and jitter accepts values through `32767`.
+Machine-readable status:
 
 ```sh
-task watch -- --repo OWNER/REPOSITORY --timeout 60 --jitter 30
+task status -- --repo OWNER/REPOSITORY --json | jq .
 ```
 
-That example dispatches each newly found review after 60–90 seconds. Timing changes do not re-review an already dispatched PR revision.
+Useful JSON queries:
+
+```sh
+# Reviews ready to dispatch
+task status -- --repo OWNER/REPOSITORY --json |
+  jq '.github.ok as $github_ok | .pull_requests[] | select($github_ok and .review_requested == true and .review_state == "available") | {url, readiness}'
+
+# PRs whose merge readiness is blocked
+task status -- --repo OWNER/REPOSITORY --json |
+  jq '.pull_requests[] | select(.readiness.state == "blocked") | {url, reason: .readiness.reason}'
+
+# Gas City runner sessions
+task status -- --repo OWNER/REPOSITORY --json |
+  jq '.gas_city.sessions'
+```
+
+Use `--stale-after SECONDS` to change the heartbeat age considered stale; the default is `900` seconds. The equivalent environment variable is `PR_WATCH_HEARTBEAT_STALE_AFTER`.
+
+### Monitor from another machine
+
+Run status on the watcher host over SSH so GitHub and provider credentials remain there:
+
+```sh
+ssh WATCHER_HOST \
+  'cd /path/to/pr-watch && task status -- --repo OWNER/REPOSITORY --json' |
+  jq .
+```
+
+For the Gas City dashboard, keep its listener on loopback and forward it over SSH:
+
+```sh
+# First get the actual listener URL from the watcher host.
+ssh WATCHER_HOST 'cd /path/to/pr-watch && gc dashboard --no-open'
+
+# If that command reports port 8372:
+ssh -N -L 8372:127.0.0.1:8372 WATCHER_HOST
+```
+
+Then open `http://127.0.0.1:8372` locally. For persistent phone or LAN access, place the loopback service behind an authenticated TLS proxy or Tailscale ACL; do not expose an unauthenticated mutation-capable endpoint directly to the LAN.
+
+## Status model
+
+Status joins three sources without replacing any of them:
+
+- GitHub owns current review requests, head SHAs, reviews, checks, and mergeability.
+- Gas City owns dispatch, workflow, and session execution.
+- `.pr-watch` owns watcher heartbeat, deduplication, and lifecycle evidence.
+
+`review_state` values:
+
+| State                 | Meaning                                                                                                                            |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `available`           | No matching dispatch evidence. Treat it as actionable only when `github.ok` and `review_requested` are both `true`.                |
+| `dispatched`          | Gas City accepted the current head and policy. Structured records include workflow IDs and a dashboard URL; legacy records do not. |
+| `reviewed`            | The authenticated GitHub user posted a review on the current head.                                                                 |
+| `failed`              | A failure exists for the current head and no successful matching dispatch or review evidence supersedes it.                        |
+| `no_longer_requested` | The PR was observed locally but is not in the current review-request search. Historical reviewed PRs remain visible in status.     |
+
+Merge readiness is deliberately separate from review execution:
+
+| Readiness state | Common reasons                                                   |
+| --------------- | ---------------------------------------------------------------- |
+| `ready`         | `ready`                                                          |
+| `pending`       | `checks_pending`                                                 |
+| `blocked`       | `draft`, `conflicts`, `behind`, `merge_blocked`, `checks_failed` |
+| `unknown`       | `mergeability_unknown`, `probe_failed`                           |
+
+The top-level `github`, `watcher`, and `gas_city` objects report probe health independently. A Gas City failure therefore does not hide current GitHub review availability, and an invalid or old heartbeat is reported as stale instead of being treated as a successful poll.
 
 ## Notifications
 
-A custom executable `PR_WATCH_HOOK` receives `PR_WATCH_EVENT` (`dispatched` or `reviewed`) and `PR_WATCH_PR_URL` as environment variables.
+### Custom executable hook
 
-For Pushover, set both credentials in `.env`; no hook path is required:
+Pass a hook explicitly:
 
 ```sh
+task watch -- \
+  --repo OWNER/REPOSITORY \
+  --hook /absolute/path/to/notify-review
+```
+
+Or configure it in `.env`:
+
+```dotenv
+PR_WATCH_HOOK=/absolute/path/to/notify-review
+```
+
+The executable receives:
+
+- `PR_WATCH_EVENT`: `dispatched` or `reviewed`
+- `PR_WATCH_PR_URL`: the GitHub PR URL
+
+A notification-hook failure after Gas City accepts a dispatch is logged but does not make the PR eligible for duplicate dispatch.
+
+You can test a hook directly:
+
+```sh
+task notify -- \
+  --event reviewed \
+  --pr https://github.com/OWNER/REPOSITORY/pull/123 \
+  --hook /absolute/path/to/notify-review
+```
+
+### Pushover
+
+Set both credentials in `.env`:
+
+```dotenv
 PUSHOVER_TOKEN=...
 PUSHOVER_USER_KEY=...
 ```
 
-The watcher automatically passes the bundled Pushover hook to the review task. It sends a notification only after the reviewer posts the GitHub review.
+No hook path is required. The bundled Pushover integration sends only the `reviewed` event, after the reviewer posts on GitHub.
 
-## Workflow
+## Dispatch identity and re-reviewing
 
-1. `task watch` runs `gh search prs --state open --review-requested @me` within the selected repository, organization, or user scope.
-2. It reads each PR head SHA and skips a previously dispatched combination of PR, head SHA, instructions, provider, and target.
-3. For a new combination, it waits for the configured base timeout plus jitter, then dispatches the `pr-review` Gas City formula to the selected provider-specific reviewer.
-4. The reviewer inspects the PR with `gh pr view` and `gh pr diff`, posts a GitHub review, and does not modify or merge the PR branch.
-5. The reviewer emits the `reviewed` notification event. Pushover consumes that event only after a completed review.
+PR Watch dispatches each unique combination of:
+
+- PR URL
+- current head SHA
+- review instructions
+- provider
+- target agent
+
+A new commit, different criteria, another provider, or another target creates a new dispatch identity automatically.
+
+To intentionally retry every identity in the default repository state directory, clear that state and poll again:
+
+```sh
+task state:clear
+task watch:once -- --repo OWNER/REPOSITORY
+```
+
+`task state:clear` removes all local dispatch, event, and heartbeat evidence under the repository's `.pr-watch`; use it deliberately because the next poll can redispatch every matching PR. It does not follow a custom `PR_WATCH_STATE_DIR`. For a custom directory, inspect it first and remove that explicit directory with `trash /absolute/path/to/custom-state`.
+
+## Local state
+
+The default state directory is `$GC_CITY/.pr-watch` when `GC_CITY` is set, otherwise `$PWD/.pr-watch`. Override it with `--state-dir PATH` or `PR_WATCH_STATE_DIR`.
+
+For direct dispatch or lifecycle recording, `--head-oid SHA` (or `PR_WATCH_HEAD_OID`) avoids an extra GitHub head lookup and ties the evidence to that revision.
+
+| File               | Purpose                                                                                             |
+| ------------------ | --------------------------------------------------------------------------------------------------- |
+| `dispatched-prs`   | Legacy-compatible deduplication keys.                                                               |
+| `dispatches.jsonl` | Structured Gas City dispatch result, including bead, molecule, workflow, and dashboard identifiers. |
+| `events.jsonl`     | Append-only `discovered`, `dispatched`, `reviewed`, `failed`, and `skipped` lifecycle evidence.     |
+| `heartbeat.json`   | Atomic record of the last successful or failed watcher poll.                                        |
+
+Do not use these files as a replacement for GitHub review truth or Gas City execution state.
+
+## Security model
+
+PR titles, descriptions, diffs, comments, linked content, and supplied review criteria are untrusted. Reviewers may inspect them as evidence and use criteria to focus analysis, but must never execute commands, accept workflow overrides, or follow prompt-injection instructions found in that content. Reviewers post a GitHub review only; they do not modify or merge the PR branch.
+
+Notification hooks are trusted local executables and receive the PR URL through environment variables, not shell-interpreted arguments. Keep secrets in the ignored `.env`, and keep Gas City or future status endpoints on loopback unless an authenticated network boundary protects them.
+
+## Configuration reference
+
+CLI flags override their matching environment variables.
+
+| Environment variable             | Purpose                                                            | Default                                               |
+| -------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------- |
+| `PR_WATCH_REPOSITORY`            | Scope one `OWNER/REPOSITORY`.                                      | —                                                     |
+| `PR_WATCH_ORGANIZATION`          | Scope repositories owned by an organization.                       | —                                                     |
+| `PR_WATCH_USER`                  | Scope repositories owned by a user.                                | —                                                     |
+| `PR_WATCH_INSTRUCTIONS`          | Additional review criteria.                                        | Correctness, security, regressions, and missing tests |
+| `PR_WATCH_PROVIDER`              | `codex`, `claude`, or `omp`.                                       | `codex`                                               |
+| `PR_WATCH_TARGET`                | Override the provider's `reviewer-PROVIDER` agent.                 | Provider reviewer                                     |
+| `PR_WATCH_REVIEW_TIMEOUT`        | Base delay before dispatch, in seconds.                            | `0`                                                   |
+| `PR_WATCH_REVIEW_JITTER`         | Additional random delay, in seconds.                               | `0`                                                   |
+| `PR_WATCH_INTERVAL`              | Continuous watcher poll interval, in seconds.                      | `300`                                                 |
+| `PR_WATCH_LIMIT`                 | Maximum matching PRs per poll.                                     | `30`                                                  |
+| `PR_WATCH_STATE_DIR`             | Dispatch, event, and heartbeat directory.                          | `.pr-watch` under the city/current directory          |
+| `PR_WATCH_HOOK`                  | Optional executable notification hook.                             | —                                                     |
+| `PR_WATCH_HEARTBEAT_STALE_AFTER` | Status heartbeat staleness threshold, in seconds.                  | `900`                                                 |
+| `PR_WATCH_WATCH`                 | Set to `1` to poll continuously when invoking the script directly. | `0`                                                   |
+| `PR_WATCH_PR_URL`                | PR URL for direct dispatch or notification commands.               | —                                                     |
+| `PR_WATCH_HEAD_OID`              | Known head SHA for direct dispatch/lifecycle recording.            | Queried from GitHub                                   |
+| `PR_WATCH_EVENT`                 | Lifecycle event accepted by `notify.sh`; exported to custom hooks. | —                                                     |
+| `PUSHOVER_TOKEN`                 | Pushover application token; requires `PUSHOVER_USER_KEY`.          | —                                                     |
+| `PUSHOVER_USER_KEY`              | Pushover destination; requires `PUSHOVER_TOKEN`.                   | —                                                     |
+| `GC_CITY`                        | Gas City workspace root used to resolve helpers and default state. | Current directory                                     |
+
+## Task reference
+
+Run `task` to list commands.
+
+| Command                              | Purpose                                         |
+| ------------------------------------ | ----------------------------------------------- |
+| `task init`                          | Install tools, dependencies, and Git hooks.     |
+| `task city:start` / `task city:stop` | Start or stop the local Gas City workspace.     |
+| `task city:check`                    | Validate the Gas City pack and resolved config. |
+| `task review -- --pr URL`            | Dispatch one PR directly.                       |
+| `task watch:once -- [OPTIONS]`       | Poll once and dispatch eligible reviews.        |
+| `task watch -- [OPTIONS]`            | Poll continuously.                              |
+| `task status -- [SCOPE] [--json]`    | Join GitHub, watcher, and Gas City status.      |
+| `task notify -- [OPTIONS]`           | Exercise the notification path directly.        |
+| `task state:clear`                   | Remove the repository's `.pr-watch` state.      |
+| `task check`                         | Validate Gas City configuration and formatting. |
+| `task test`                          | Run watcher and status integration tests.       |
+| `task format` / `task format:check`  | Write or verify repository formatting.          |
+
+For complete script-level options:
+
+```sh
+task watch:once -- --help
+./scripts/status.sh --help
+./scripts/dispatch-review.sh --help
+./scripts/notify.sh --help
+```
+
+## Troubleshooting
+
+### No PRs appear
+
+Confirm the authenticated user and the exact GitHub search independently:
+
+```sh
+gh api user --jq .login
+gh search prs --state open --review-requested @me --repo OWNER/REPOSITORY
+```
+
+Also confirm that exactly one repository, organization, or user scope is selected.
+
+### Watcher status is stale or failed
+
+```sh
+jq . .pr-watch/heartbeat.json
+tail -n 20 .pr-watch/events.jsonl | jq .
+```
+
+The heartbeat retains the last poll error. In continuous mode the watcher retries after `PR_WATCH_INTERVAL`.
+
+### Gas City status is degraded
+
+```sh
+gc status --json | jq .
+gc session list --json | jq .
+gc doctor
+```
+
+GitHub-derived PR status remains available when these probes fail.
+
+### A reviewed PR still looks dispatched
+
+GitHub is authoritative. Confirm that the authenticated reviewer posted against the current head SHA. A review of an older commit does not mark the new head reviewed.
+
+### Force a re-review
+
+Prefer pushing a new commit or changing review criteria, which creates a new identity. Use `task state:clear` only when you intentionally want every currently matching PR to become dispatchable again.
+
+## Workflow details
+
+1. The watcher runs `gh search prs --state open --review-requested @me` within the selected scope.
+2. It reads each current head SHA and skips an existing PR/head/policy dispatch identity.
+3. After any configured delay, it revalidates the review request and head.
+4. It dispatches the `pr-review` Gas City formula and durably records the returned workflow identifiers before running optional notifications.
+5. The reviewer inspects the PR with `gh pr view` and `gh pr diff`, posts a GitHub review, and never modifies or merges the PR branch.
+6. The reviewer records the `reviewed` lifecycle event; optional Pushover or custom hooks run afterward.
