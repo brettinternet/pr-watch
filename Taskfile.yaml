@@ -12,9 +12,10 @@ tasks:
   init:
     desc: Install project tools, Git hooks, and local Gas City state
     cmds:
-      - mise install
-      - mise exec -- bun install
-      - mise exec -- lefthook install
+      - task: mise
+      - bun install
+      - task: lefthook
+      - task: create-env-file
       - ./scripts/preflight.sh
 
   city:init:
@@ -24,7 +25,7 @@ tasks:
   city:start:
     desc: Start the local Gas City supervisor
     deps: [city:init]
-    cmd: mise exec -- gc start
+    cmd: gc start
 
   city:stop:
     desc: Stop the local Gas City supervisor
@@ -39,17 +40,17 @@ tasks:
   review:
     desc: Dispatch one PR review (task review -- --pr URL)
     deps: [city:start]
-    cmd: mise exec -- ./scripts/dispatch-review.sh {{.CLI_ARGS}}
+    cmd: ./scripts/dispatch-review.sh {{.CLI_ARGS}}
 
   watch:once:
     desc: Dispatch reviews for currently requested PRs
     deps: [city:start]
-    cmd: mise exec -- ./scripts/watch-prs.sh {{.CLI_ARGS}}
+    cmd: ./scripts/watch-prs.sh {{.CLI_ARGS}}
 
   watch:
     desc: Poll and dispatch reviews (task watch -- --repo OWNER/REPO)
     deps: [city:start]
-    cmd: mise exec -- ./scripts/watch-prs.sh --watch {{.CLI_ARGS}}
+    cmd: ./scripts/watch-prs.sh --watch {{.CLI_ARGS}}
 
   status:
     desc: Show review and runner status (task status -- --repo OWNER/REPO --json)
@@ -79,3 +80,37 @@ tasks:
   test:
     desc: Run watcher integration tests
     cmd: ./scripts/test.sh
+
+  create-env-file:
+    desc: Create local environment variable file
+    cmds:
+      - cp example.env .env
+    status:
+      - test -f .env
+
+  direnv:
+    desc: Run direnv hooks
+    cmd: direnv allow .
+    status:
+      - "[[ $(direnv status --json | jq '.state.foundRC.allowed') == 0 ]]"
+      - "[[ $(direnv status --json | jq '.state.loadedRC.allowed') == 0 ]]"
+    preconditions:
+      - command -v direnv
+      - test -f .envrc
+
+  mise:
+    desc: Install workstation dependencies
+    cmds:
+      - mise trust -q -a
+      - mise install -q
+    preconditions:
+      - sh: command -v mise
+        msg: Mise is not installed
+
+  lefthook:
+    desc: Install Lefthook
+    cmds:
+      - lefthook install
+    preconditions:
+      - command -v lefthook
+      - test -f lefthook.yaml
