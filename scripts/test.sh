@@ -80,6 +80,20 @@ test "$(wc -l <"$hook_log")" -eq 4
 grep -Fq -- $'https://github.com/acme/widgets/pull/1\thead-one-v1\t' "$tmp/state/dispatched-prs"
 grep -Fq -- $'https://github.com/acme/widgets/pull/2\thead-two-v2\t' "$tmp/state/dispatched-prs"
 grep -Fq -- 'review_instructions=Prioritize authorization changes.' "$gc_log"
+grep -Fq -- 'reviewer-codex pr-review' "$gc_log"
+
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$root" \
+GC_LOG="$gc_log" \
+"$root/scripts/dispatch-review.sh" \
+  --pr https://github.com/acme/widgets/pull/3 \
+  --provider omp
+grep -Fq -- 'reviewer-omp pr-review' "$gc_log"
+
+if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/dispatch-review.sh" --pr https://github.com/acme/widgets/pull/3 --provider unsupported; then
+  printf 'Dispatcher accepted an unsupported provider.\n' >&2
+  exit 1
+fi
 
 if PATH="$tmp/bin:$PATH" GC_CITY="$root" "$root/scripts/watch-prs.sh" --state-dir "$tmp/state"; then
   printf 'Watcher accepted a missing scope.\n' >&2

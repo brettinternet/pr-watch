@@ -15,6 +15,10 @@ required = true
 description = "Additional review criteria supplied by the watcher caller"
 default = "Review for correctness, security, regressions, and missing tests."
 
+[vars.provider]
+description = "Requested reviewer provider"
+default = "codex"
+
 [vars.notification_hook]
 description = "Optional absolute executable path for post-review notifications"
 default = ""
@@ -24,6 +28,8 @@ id = "review"
 title = "Review {{pr_url}}"
 description = """
 Review {{pr_url}} and publish the review on GitHub.
+
+Requested reviewer provider: {{provider}}
 
 Additional review criteria:
 {{review_instructions}}

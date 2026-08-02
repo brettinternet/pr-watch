@@ -17,7 +17,8 @@ Scope (exactly one required):
 Options:
   --instructions TEXT       Additional review instructions (PR_WATCH_INSTRUCTIONS)
   --hook PATH               Executable notification hook (PR_WATCH_HOOK)
-  --target AGENT            Gas City agent target (PR_WATCH_TARGET; default: reviewer)
+  --provider NAME           claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
+  --target AGENT            Override the selected provider's reviewer agent (PR_WATCH_TARGET)
   --state-dir PATH          Local dispatch state (PR_WATCH_STATE_DIR; default: .pr-watch)
   --limit NUMBER            Maximum PRs per poll (PR_WATCH_LIMIT; default: 30)
   --watch                   Poll repeatedly (PR_WATCH_WATCH=1)
@@ -33,7 +34,8 @@ organization=${PR_WATCH_ORGANIZATION:-}
 user=${PR_WATCH_USER:-}
 instructions=${PR_WATCH_INSTRUCTIONS:-Review for correctness, security, regressions, and missing tests.}
 hook=${PR_WATCH_HOOK:-}
-target=${PR_WATCH_TARGET:-reviewer}
+provider=${PR_WATCH_PROVIDER:-codex}
+target=${PR_WATCH_TARGET:-}
 state_dir=${PR_WATCH_STATE_DIR:-$PWD/.pr-watch}
 limit=${PR_WATCH_LIMIT:-30}
 watch=${PR_WATCH_WATCH:-0}
@@ -46,6 +48,7 @@ while (($#)); do
     --user) user=${2:?missing value for --user}; repository=; organization=; shift 2 ;;
     --instructions) instructions=${2:?missing value for --instructions}; shift 2 ;;
     --hook) hook=${2:?missing value for --hook}; shift 2 ;;
+    --provider) provider=${2:?missing value for --provider}; shift 2 ;;
     --target) target=${2:?missing value for --target}; shift 2 ;;
     --state-dir) state_dir=${2:?missing value for --state-dir}; shift 2 ;;
     --limit) limit=${2:?missing value for --limit}; shift 2 ;;
@@ -65,6 +68,15 @@ if ((scope_count != 1)); then
   exit 2
 fi
 
+case $provider in
+  claude|codex|omp) ;;
+  *) printf 'Unsupported provider: %s (expected claude, codex, or omp).\n' "$provider" >&2; exit 2 ;;
+esac
+
+if [[ -z $target ]]; then
+  target="reviewer-$provider"
+fi
+
 if [[ ! $limit =~ ^[1-9][0-9]*$ || ! $interval =~ ^[1-9][0-9]*$ ]]; then
   printf '--limit and --interval must be positive integers.\n' >&2
   exit 2
@@ -78,7 +90,7 @@ mkdir -p "$state_dir"
 state_file="$state_dir/dispatched-prs"
 touch "$state_file"
 
-policy_hash=$(printf '%s' "$instructions" | shasum -a 256 | cut -d ' ' -f 1)
+policy_hash=$(printf '%s\0%s\0%s' "$instructions" "$provider" "$target" | shasum -a 256 | cut -d ' ' -f 1)
 
 dispatch_key() {
   printf '%s\t%s\t%s\n' "$1" "$2" "$policy_hash"
@@ -110,6 +122,7 @@ dispatch_once() {
       --pr "$pr_url" \
       --instructions "$instructions" \
       --hook "$hook" \
+      --provider "$provider" \
       --target "$target"
     dispatch_key "$pr_url" "$head_ref_oid" >> "$state_file"
   done < <(gh "${search_args[@]}")
