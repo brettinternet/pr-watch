@@ -16,7 +16,7 @@ description = "Single-use authorization issued by the review dispatcher"
 required = true
 
 [vars.post_mode]
-description = "Publication mode: auto or human_gate"
+description = "Publication mode: auto or mail"
 default = "auto"
 
 [vars.head_oid]
@@ -55,7 +55,7 @@ Never invoke `gh pr review` directly.
 
 Publication mode: {{post_mode}}
 Authorization head SHA: {{head_oid}}
-In `human_gate` mode, first resolve the review action and body into one draft,
+In `mail` mode, first resolve the review action and body into one draft,
 then invoke `$GC_CITY/scripts/request-review-approval.sh --authorization
 {{review_authorization}} --pr {{pr_url}} --head-oid {{head_oid}}
 --direct-reviewer={{direct_reviewer}} -- --<action> --body <draft>` (use

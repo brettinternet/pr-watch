@@ -171,6 +171,29 @@ class ReviewSafetyTests(unittest.TestCase):
                 ["gh", "pr", "review", CANONICAL, "--comment", "--body", "-r"], check=False
             )
 
+    def test_publish_rejects_unknown_or_legacy_stored_post_mode(self) -> None:
+        for post_mode in ("human_gate", "unknown", None):
+            with self.subTest(post_mode=post_mode), tempfile.TemporaryDirectory() as city:
+                environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
+                token = review_safety.reserve_dispatch_and_issue_authorization(
+                    CANONICAL, "repository:acme/widgets", now=100, env=environment
+                )
+                auth_file = Path(city) / ".gc/pr-watch-control/review-authorizations.json"
+                records = json.loads(auth_file.read_text())
+                records[token]["post_mode"] = post_mode
+                auth_file.write_text(json.dumps(records))
+                with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                    publish_review.subprocess, "run"
+                ) as run:
+                    self.assertEqual(
+                        publish_review.main(
+                            ["--authorization", token, "--pr", PR, "--", "--comment"]
+                        ),
+                        review_safety.SAFETY_EXIT_CODE,
+                    )
+                run.assert_not_called()
+                self.assertFalse(review_safety.read_authorization(token, env=environment)["consumed"])
+
     def test_authorization_binds_direct_reviewer(self) -> None:
         with tempfile.TemporaryDirectory() as city:
             environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")

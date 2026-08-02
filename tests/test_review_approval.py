@@ -30,7 +30,7 @@ class ReviewApprovalTests(unittest.TestCase):
         return review_safety.reserve_dispatch_and_issue_authorization(
             PR,
             "repository:acme/widgets",
-            post_mode="human_gate",
+            post_mode="mail",
             head_oid=HEAD,
             now=100,
             env=self.environment(city),
@@ -154,7 +154,7 @@ class ReviewApprovalTests(unittest.TestCase):
                 PR,
                 "repository:acme/widgets",
                 direct_reviewer="brett",
-                post_mode="human_gate",
+                post_mode="mail",
                 head_oid=HEAD,
                 now=100,
                 env=environment,

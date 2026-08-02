@@ -206,10 +206,10 @@ The criteria are included in the dispatch identity. Changing them causes the sam
 ```sh
 task review:once -- \
   --repo OWNER/REPOSITORY \
-  --post-mode human_gate
+  --post-mode mail
 ```
 
-`human_gate` sends the exact proposed review to the Gas City `human` mailbox and passively parks the reviewer without a timeout. Reply `approve` in that mail thread to post the bound draft. Any other reply leaves publication blocked so the draft can be revised or rejected. Silence never posts. The default `auto` mode preserves immediate publication.
+`mail` sends the exact proposed review to the Gas City `human` mailbox and passively parks the reviewer without a timeout. Reply `approve` in that mail thread to post the bound draft. Any other reply leaves publication blocked so the draft can be revised or rejected. Silence never posts. The default `auto` mode preserves immediate publication.
 
 The post mode is part of the dispatch identity. Approval is bound to the PR, current head, exact review action and body, and the specific mail thread; changing the draft requires a new approval request.
 
@@ -442,7 +442,7 @@ CLI flags override their matching environment variables; repeatable blocklist fl
 | `PR_WATCH_VOICE_INSTRUCTIONS_FILE` | Shared review and babysit voice/comment instructions file.         | `./instructions/voice.md`                             |
 | `PR_WATCH_PROVIDER`                | `codex`, `claude`, or `omp`.                                       | `codex`                                               |
 | `PR_WATCH_TARGET`                  | Override the provider's `reviewer-PROVIDER` agent.                 | Provider reviewer                                     |
-| `PR_WATCH_REVIEW_POST_MODE`        | Review publication policy: `auto` or `human_gate`.                 | `auto`                                                |
+| `PR_WATCH_REVIEW_POST_MODE`        | Review publication policy: `auto` or `mail`.                       | `auto`                                                |
 | `PR_WATCH_BABYSIT_REVIEWER`        | Exact reviewer to request and await; empty skips that phase.       | —                                                     |
 | `PR_WATCH_BABYSIT_SEARCH_QUERY`    | Additional owned-PR GitHub search qualifiers.                      | —                                                     |
 | `PR_WATCH_BABYSIT_INSTRUCTIONS`    | Additional babysitting criteria.                                   | CI and valid review feedback                          |
@@ -588,6 +588,6 @@ Prefer pushing a new commit or changing review criteria, which creates a new ide
 3. After any configured delay, it revalidates the review request and head.
 4. By default, it confirms every required GitHub check is satisfied and that the head did not change during the check.
 5. The central safety gate checks the emergency latch and rolling-hour budget, then issues a single-use authorization bound to that PR before dispatching the formula.
-6. The reviewer inspects the PR with `gh pr view` and `gh pr diff`. In `human_gate` mode it mails the exact draft to `human` and passively waits for an explicit approval reply.
+6. The reviewer inspects the PR with `gh pr view` and `gh pr diff`. In `mail` mode it mails the exact draft to `human` and passively waits for an explicit approval reply.
 7. The publish helper rechecks scope, emergency state, expiry, PR/head/draft binding, mail approval when required, and single use before posting.
 8. The reviewer records the `reviewed` lifecycle event; optional Pushover or custom hooks run afterward.

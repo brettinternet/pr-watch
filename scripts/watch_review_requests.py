@@ -51,7 +51,7 @@ Options:
   --hook PATH               Executable notification hook (PR_WATCH_HOOK)
   --provider NAME           claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT            Override the selected provider's reviewer agent (PR_WATCH_TARGET)
-  --post-mode MODE          auto or human_gate (PR_WATCH_REVIEW_POST_MODE; default: auto)
+  --post-mode MODE          auto or mail (PR_WATCH_REVIEW_POST_MODE; default: auto)
   --state-dir PATH          Local dispatch state (PR_WATCH_STATE_DIR; default: .pr-watch/review-requests)
   --timeout SECONDS         Wait before each new review dispatch, 0–2147483647 (PR_WATCH_REVIEW_TIMEOUT; default: 0)
   --timeout-minutes MINUTES Wait before each new review dispatch in minutes (PR_WATCH_REVIEW_TIMEOUT_MINUTES)
@@ -224,8 +224,8 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         raise SystemExit(2)
     if not config["target"]:
         config["target"] = f"reviewer-{provider}"
-    if config["post_mode"] not in {"auto", "human_gate"}:
-        print("Unsupported post mode: expected auto or human_gate.", file=sys.stderr)
+    if config["post_mode"] not in {"auto", "mail"}:
+        print("Unsupported post mode: expected auto or mail.", file=sys.stderr)
         raise SystemExit(2)
     required_checks = config["required_checks"]
     if not isinstance(required_checks, bool):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create one human mail approval request for a human-gated review."""
+"""Create one human mail approval request for a mail-approved review."""
 
 from __future__ import annotations
 
@@ -126,7 +126,7 @@ def send_request(pr_url: str, head_oid: str, action: str, body: str, *, token: s
             raise SafetyError("Emergency stop is active")
         record = gate_record(token, env=environment)
         if record.get("pr_url") != canonical or str(record.get("head_oid", "")) != head_oid:
-            raise SafetyError("Human gate is bound to a different PR head")
+            raise SafetyError("Mail approval is bound to a different PR head")
         if str(record.get("direct_reviewer", "")) != direct_reviewer.lower():
             raise SafetyError("Review authorization is bound to a different direct reviewer")
         scope = str(record.get("scope", ""))

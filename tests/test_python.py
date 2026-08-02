@@ -58,12 +58,12 @@ class DispatchReviewTests(unittest.TestCase):
 
     def test_post_mode_defaults_and_cli_overrides_environment(self) -> None:
         with mock.patch.dict(
-            os.environ, {"PR_WATCH_REVIEW_POST_MODE": "human_gate"}, clear=True
+            os.environ, {"PR_WATCH_REVIEW_POST_MODE": "mail"}, clear=True
         ):
             values, code = dispatch_review.parse_args([])
             assert values is not None
             self.assertEqual(code, 0)
-            self.assertEqual(values["post_mode"], "human_gate")
+            self.assertEqual(values["post_mode"], "mail")
             values, code = dispatch_review.parse_args(["--post-mode", "auto"])
             assert values is not None
             self.assertEqual(code, 0)
@@ -300,16 +300,19 @@ class WatcherTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             automatic = watch_review_requests.parse_args(["--repo", "acme/widgets"])
             gated = watch_review_requests.parse_args(
-                ["--repo", "acme/widgets", "--post-mode", "human_gate"]
+                ["--repo", "acme/widgets", "--post-mode", "mail"]
             )
         assert automatic is not None and gated is not None
         self.assertEqual(automatic["post_mode"], "auto")
-        self.assertEqual(gated["post_mode"], "human_gate")
-        with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stderr(
-            io.StringIO()
-        ), self.assertRaises(SystemExit) as error:
-            watch_review_requests.parse_args(["--repo", "acme/widgets", "--post-mode", "never"])
-        self.assertEqual(error.exception.code, 2)
+        self.assertEqual(gated["post_mode"], "mail")
+        for invalid in ("human_gate", "never"):
+            with self.subTest(invalid=invalid), mock.patch.dict(
+                os.environ, {}, clear=True
+            ), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                watch_review_requests.parse_args(
+                    ["--repo", "acme/widgets", "--post-mode", invalid]
+                )
+            self.assertEqual(error.exception.code, 2)
 
     def test_required_checks_classify_github_results(self) -> None:
         config: dict[str, object] = {

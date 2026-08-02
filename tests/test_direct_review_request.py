@@ -111,7 +111,7 @@ class DirectReviewRequestTests(unittest.TestCase):
                 "instructions": "review",
                 "provider": "codex",
                 "target": "reviewer-codex",
-                "post_mode": "human_gate",
+                "post_mode": "mail",
                 "state_dir": state_dir,
                 "limit": 30,
                 "max_dispatches": 1,
@@ -187,7 +187,7 @@ class DirectReviewRequestTests(unittest.TestCase):
             command = run_command.call_args.args[0]
             self.assertIn("--direct-reviewer", command)
             self.assertEqual(command[command.index("--direct-reviewer") + 1], "brett")
-            self.assertEqual(command[command.index("--post-mode") + 1], "human_gate")
+            self.assertEqual(command[command.index("--post-mode") + 1], "mail")
 
 
 if __name__ == "__main__":

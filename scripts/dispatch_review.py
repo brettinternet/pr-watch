@@ -43,7 +43,7 @@ Options:
   --hook PATH              Executable notification hook (PR_WATCH_HOOK)
   --provider NAME          claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT           Override the selected provider's reviewer agent (PR_WATCH_TARGET)
-  --post-mode MODE         auto or human_gate (PR_WATCH_REVIEW_POST_MODE; default: auto)
+  --post-mode MODE         auto or mail (PR_WATCH_REVIEW_POST_MODE; default: auto)
   --state-dir PATH         Local event state (default: .pr-watch/review-requests)
   --head-oid OID           Head revision for durable dispatch evidence
   --direct-reviewer LOGIN  Bind publication to a current direct user request
@@ -283,8 +283,8 @@ def main(argv: list[str]) -> int:
         return fail(f"Unsupported provider: {provider} (expected claude, codex, or omp).")
     target = values["target"] or f"reviewer-{provider}"
     post_mode = values["post_mode"]
-    if post_mode not in {"auto", "human_gate"}:
-        return fail("Unsupported post mode: expected auto or human_gate.")
+    if post_mode not in {"auto", "mail"}:
+        return fail("Unsupported post mode: expected auto or mail.")
 
     state_dir_arg = values["state_dir"]
     state_dir = Path(state_dir_arg)
@@ -319,8 +319,8 @@ def main(argv: list[str]) -> int:
                 head_oid = head.stdout.rstrip("\n")
         except OSError:
             pass
-    if post_mode == "human_gate" and not head_oid:
-        return fail("Human-gated publication requires a PR head OID (--head-oid or a successful gh pr view).")
+    if post_mode == "mail" and not head_oid:
+        return fail("Mail-approved publication requires a PR head OID (--head-oid or a successful gh pr view).")
 
     try:
         review_authorization = reserve_dispatch_and_issue_authorization(

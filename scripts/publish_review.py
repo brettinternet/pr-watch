@@ -106,7 +106,7 @@ def _head_oid(canonical: str, supplied: str) -> str:
         raise SafetyError(result.stderr.strip() or "Could not read current PR head")
     current = result.stdout.strip()
     if supplied and supplied != current:
-        raise SafetyError("Human gate approval is stale: supplied PR head does not match GitHub")
+        raise SafetyError("Mail approval is stale: supplied PR head does not match GitHub")
     return current
 
 
@@ -114,13 +114,13 @@ def _activate_gate(token: str, canonical: str, direct_reviewer: str, supplied_he
     record = gate_record(token)
     current_head = _head_oid(canonical, supplied_head)
     if str(record.get("head_oid", "")) != current_head:
-        raise SafetyError("Human gate approval is stale: PR head changed")
+        raise SafetyError("Mail approval is stale: PR head changed")
     thread_id = str(record.get("thread_id", ""))
     action = str(record.get("action", ""))
     body = str(record.get("body", ""))
     digest = str(record.get("body_digest", ""))
     if not thread_id or not action or digest != draft_digest(action, body):
-        raise SafetyError("Human gate has no complete immutable draft")
+        raise SafetyError("Mail approval has no complete immutable draft")
     try:
         result = subprocess.run(
             ["gc", "mail", "thread", thread_id, "--json"],
@@ -174,10 +174,13 @@ def main(argv: list[str]) -> int:
                 raise SafetyError(probe.stderr.strip() or "Could not read requested reviewers")
             if not direct_reviewer_requested(probe.stdout, direct_reviewer):
                 raise SafetyError("Direct review request was removed before publication")
-        if record.get("post_mode") == "human_gate":
+        post_mode = record.get("post_mode")
+        if post_mode == "mail":
             _unused, flags = _activate_gate(token, canonical, direct_reviewer, supplied_head)
-        else:
+        elif post_mode == "auto":
             consume_authorization(token, canonical, direct_reviewer=direct_reviewer)
+        else:
+            raise SafetyError("Review authorization has an unsupported post mode")
     except SafetyError as exc:
         print(str(exc), file=sys.stderr)
         return SAFETY_EXIT_CODE

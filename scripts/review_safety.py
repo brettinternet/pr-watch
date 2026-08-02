@@ -18,7 +18,7 @@ from typing import Any, Iterator, Mapping
 
 RATE_LIMIT_SECONDS = 3600
 AUTHORIZATION_TTL_SECONDS = 4 * 3600
-GATE_TTL_SECONDS = 0  # human-gate records deliberately do not use publication TTL
+GATE_TTL_SECONDS = 0  # mail-approval records deliberately do not use publication TTL
 RATE_LIMIT_EXIT_CODE = 75
 SAFETY_EXIT_CODE = 77
 PR_PATTERN = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)$")
@@ -209,10 +209,10 @@ def reserve_dispatch_and_issue_authorization(
     canonical = canonicalize_pr_url(pr_url)
     if direct_reviewer and not OWNER_PATTERN.fullmatch(direct_reviewer):
         raise SafetyError("Direct reviewer must be a valid GitHub login")
-    if post_mode not in {"auto", "human_gate"}:
-        raise SafetyError("post_mode must be auto or human_gate")
-    if post_mode == "human_gate" and not head_oid.strip():
-        raise SafetyError("Human-gated authorization requires a PR head SHA")
+    if post_mode not in {"auto", "mail"}:
+        raise SafetyError("post_mode must be auto or mail")
+    if post_mode == "mail" and not head_oid.strip():
+        raise SafetyError("Mail-approved authorization requires a PR head SHA")
     current = time.time() if now is None else now
     with safety_lock(env) as directory:
         if emergency_active(env):
@@ -246,7 +246,7 @@ def reserve_dispatch_and_issue_authorization(
             "post_mode": post_mode,
             "head_oid": head_oid.strip(),
         }
-        if post_mode == "human_gate":
+        if post_mode == "mail":
             authorizations[token]["expires_at"] = None
         _atomic_write(auth_path, authorizations)
         return token
@@ -280,8 +280,8 @@ def read_authorization(token: str, *, env: Mapping[str, str] | None = None) -> d
 
 def gate_record(token: str, *, env: Mapping[str, str] | None = None) -> dict[str, Any]:
     record = read_authorization(token, env=env)
-    if record.get("post_mode") != "human_gate":
-        raise SafetyError("Review authorization is not a human gate")
+    if record.get("post_mode") != "mail":
+        raise SafetyError("Review authorization does not require mail approval")
     return record
 
 
@@ -313,10 +313,10 @@ def activate_gate_authorization(
         record = authorizations.get(token) if isinstance(authorizations, dict) else None
         if not isinstance(record, dict) or record.get("consumed"):
             raise SafetyError("Invalid or already-consumed review authorization")
-        if record.get("post_mode") != "human_gate":
-            raise SafetyError("Review authorization is not a human gate")
+        if record.get("post_mode") != "mail":
+            raise SafetyError("Review authorization does not require mail approval")
         if record.get("pr_url") != canonical or str(record.get("head_oid", "")) != head_oid:
-            raise SafetyError("Human gate is bound to a different PR head")
+            raise SafetyError("Mail approval is bound to a different PR head")
         if str(record.get("direct_reviewer", "")) != direct_reviewer.lower():
             raise SafetyError("Review authorization is bound to a different direct reviewer")
         if str(record.get("body_digest", "")) != digest or str(record.get("thread_id", "")) != thread_id:
@@ -371,6 +371,8 @@ def consume_authorization(
         record = authorizations.get(token) if isinstance(authorizations, dict) else None
         if not isinstance(record, dict) or record.get("consumed"):
             raise SafetyError("Invalid or already-consumed review authorization")
+        if record.get("post_mode") != "auto":
+            raise SafetyError("Review authorization is not an automatic publication token")
         try:
             expires_at = float(record.get("expires_at", 0))
         except (TypeError, ValueError):
