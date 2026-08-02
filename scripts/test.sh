@@ -14,6 +14,7 @@ unset \
   PR_WATCH_SEARCH_QUERY \
   PR_WATCH_INSTRUCTIONS \
   PR_WATCH_INSTRUCTIONS_FILE \
+  PR_WATCH_VOICE_INSTRUCTIONS_FILE \
   PR_WATCH_HOOK \
   PR_WATCH_PROVIDER \
   PR_WATCH_TARGET \
@@ -427,15 +428,20 @@ grep -Fq -- '-- created:>=2026-08-01T00:00:00-06:00 draft:false' "$tmp/search-qu
 cat >"$tmp/review-instructions.md" <<'EOF'
 Prioritize authorization changes and migration rollback safety.
 EOF
+cat >"$tmp/voice-instructions.md" <<'EOF'
+Use terse custom voice.
+EOF
 PATH="$tmp/bin:$PATH" \
 GC_CITY="$watch_city" \
 GC_LOG="$gc_log" \
 PR_WATCH_INSTRUCTIONS_FILE="$tmp/review-instructions.md" \
+PR_WATCH_VOICE_INSTRUCTIONS_FILE="$tmp/voice-instructions.md" \
 "$root/scripts/dispatch-review.sh" \
   --pr https://github.com/acme/widgets/pull/3 \
   --repo acme/widgets \
   --head-oid head-file
 grep -Fq -- 'review_instructions=Prioritize authorization changes and migration rollback safety.' "$gc_log"
+grep -Fq -- 'Use terse custom voice.' "$gc_log"
 
 PATH="$tmp/bin:$PATH" \
 GC_CITY="$watch_city" \

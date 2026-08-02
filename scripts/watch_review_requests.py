@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import cast
 
+from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, read_voice_instructions
 from review_safety import (
     SafetyError,
     authenticated_login,
@@ -46,6 +47,7 @@ Options:
   --block-repo OWNER/REPO   Exclude repository (repeatable; PR_WATCH_BLOCKED_REPOSITORIES)
   --instructions TEXT       Additional review instructions (PR_WATCH_INSTRUCTIONS)
   --instructions-file PATH  Read additional review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
+  --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH               Executable notification hook (PR_WATCH_HOOK)
   --provider NAME           claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT            Override the selected provider's reviewer agent (PR_WATCH_TARGET)
@@ -80,6 +82,9 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "search_query": env.get("PR_WATCH_SEARCH_QUERY", ""),
         "instructions": env_default("PR_WATCH_INSTRUCTIONS"),
         "instructions_file": env_default("PR_WATCH_INSTRUCTIONS_FILE"),
+        "voice_instructions_file": env_default(
+            "PR_WATCH_VOICE_INSTRUCTIONS_FILE", str(DEFAULT_VOICE_INSTRUCTIONS_FILE)
+        ),
         "hook": env_default("PR_WATCH_HOOK"),
         "provider": env_default("PR_WATCH_PROVIDER", "codex"),
         "target": env_default("PR_WATCH_TARGET"),
@@ -97,6 +102,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "--repo": "repository", "--org": "organization", "--user": "user",
         "--review-requested": "review_requested", "--search-query": "search_query",
         "--instructions": "instructions", "--instructions-file": "instructions_file",
+        "--voice-instructions-file": "voice_instructions_file",
         "--hook": "hook", "--provider": "provider", "--target": "target",
         "--post-mode": "post_mode",
         "--state-dir": "state_dir", "--timeout": "timeout_seconds",
@@ -198,6 +204,12 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         config["instructions"] = path.read_text().rstrip("\n")
     elif not config["instructions"]:
         config["instructions"] = "Review for correctness, security, regressions, and missing tests."
+    voice_instructions_file = str(config["voice_instructions_file"])
+    try:
+        config["voice_instructions"] = read_voice_instructions(voice_instructions_file)
+    except (OSError, UnicodeError):
+        print(f"Voice instructions file is not readable: {voice_instructions_file}", file=sys.stderr)
+        raise SystemExit(2)
     scopes = [config["repository"], config["organization"], config["user"]]
     scope_count = sum(bool(scope) for scope in scopes)
     if bool(config["all_repositories"]) and scope_count:
@@ -278,6 +290,7 @@ class ReviewRequestWatcher(PollingWatcher):
             identity_file="dispatched-prs",
             policy_values=(
                 str(config["instructions"]),
+                str(config.get("voice_instructions", "")),
                 str(config["provider"]),
                 str(config["target"]),
                 str(config["post_mode"]),
@@ -446,10 +459,17 @@ class ReviewRequestWatcher(PollingWatcher):
                     self.record_event("skipped", pr_url, head_oid, "Direct @me review request was removed before dispatch")
                     continue
             self.record_event("discovered", pr_url, head_oid)
-            dispatch_args = ["--pr", pr_url, "--instructions", str(self.config["instructions"]),
-                             "--provider", str(self.config["provider"]), "--target", str(self.config["target"]),
-                             "--post-mode", str(self.config["post_mode"]),
-                             "--state-dir", str(self.state_dir), "--head-oid", head_oid]
+            dispatch_args = [
+                "--pr", pr_url,
+                "--instructions", str(self.config["instructions"]),
+                "--voice-instructions-file",
+                str(self.config.get("voice_instructions_file", DEFAULT_VOICE_INSTRUCTIONS_FILE)),
+                "--provider", str(self.config["provider"]),
+                "--target", str(self.config["target"]),
+                "--post-mode", str(self.config["post_mode"]),
+                "--state-dir", str(self.state_dir),
+                "--head-oid", head_oid,
+            ]
             if self.config["hook"]:
                 dispatch_args += ["--hook", str(self.config["hook"])]
             if direct_login:

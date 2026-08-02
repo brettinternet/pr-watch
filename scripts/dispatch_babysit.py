@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from dispatch_review import append_jsonl, emit_event, fail, jq_alternative, json_compact, value_as_raw_text
-from instruction_policy import SHARED_VOICE_INSTRUCTIONS_FILE, compose_instructions
+from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instructions
 
 
 DEFAULT_INSTRUCTIONS = "Keep CI green and address valid review feedback with minimal, tested fixes."
@@ -26,6 +26,7 @@ Options:
   --reviewer USER          Reviewer to request and await; omit to skip that phase
   --instructions TEXT      Additional babysitting instructions
   --instructions-file PATH Read additional instructions from a file
+  --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH              Executable notification hook
   --provider NAME          claude, codex, or omp (default: codex)
   --target AGENT           Override the provider's babysitter agent
@@ -42,6 +43,8 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "reviewer": os.environ.get("PR_WATCH_BABYSIT_REVIEWER", ""),
         "instructions": os.environ.get("PR_WATCH_BABYSIT_INSTRUCTIONS", ""),
         "instructions_file": os.environ.get("PR_WATCH_BABYSIT_INSTRUCTIONS_FILE", ""),
+        "voice_instructions_file": os.environ.get("PR_WATCH_VOICE_INSTRUCTIONS_FILE")
+        or str(DEFAULT_VOICE_INSTRUCTIONS_FILE),
         "hook": os.environ.get("PR_WATCH_HOOK", ""),
         "provider": os.environ.get("PR_WATCH_PROVIDER") or "codex",
         "target": os.environ.get("PR_WATCH_BABYSIT_TARGET", ""),
@@ -53,6 +56,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "--reviewer": "reviewer",
         "--instructions": "instructions",
         "--instructions-file": "instructions_file",
+        "--voice-instructions-file": "voice_instructions_file",
         "--hook": "hook",
         "--provider": "provider",
         "--target": "target",
@@ -104,9 +108,9 @@ def main(argv: list[str]) -> int:
     elif not values["instructions"]:
         values["instructions"] = DEFAULT_INSTRUCTIONS
     try:
-        values["instructions"] = compose_instructions(values["instructions"])
-    except OSError:
-        return fail(f"Shared voice instructions file is not readable: {SHARED_VOICE_INSTRUCTIONS_FILE}")
+        values["instructions"] = compose_instructions(values["instructions"], values["voice_instructions_file"])
+    except (OSError, UnicodeError):
+        return fail(f"Voice instructions file is not readable: {values['voice_instructions_file']}")
 
     reviewer = values["reviewer"]
     if reviewer.startswith("@"):

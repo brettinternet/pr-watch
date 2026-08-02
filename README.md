@@ -364,6 +364,8 @@ task review:once -- \
 
 The text file is read before dispatch and becomes part of the review policy. `--instructions` and `--instructions-file` are mutually exclusive.
 
+Shared voice and comment rules are read from `PR_WATCH_VOICE_INSTRUCTIONS_FILE` and appended to both review and babysit instructions. Override it for one run with `--voice-instructions-file`. The resolved voice content is part of each watcher's policy identity, so changing it creates a new dispatch policy.
+
 ### Pushover
 
 Set both credentials in `.env`:
@@ -424,42 +426,43 @@ Notification hooks are trusted local executables and receive the PR URL through 
 
 CLI flags override their matching environment variables; repeatable blocklist flags add to configured blocklists. Dispatch requires exactly one scope. A global one-shot requires `--all-repositories` with all scope variables unset; recurring discovery is never global.
 
-| Environment variable              | Purpose                                                            | Default                                               |
-| --------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------- |
-| `PR_WATCH_REPOSITORY`             | Required alternative: scope one `OWNER/REPOSITORY`.                | —                                                     |
-| `PR_WATCH_ORGANIZATION`           | Required alternative: scope one organization owner.                | —                                                     |
-| `PR_WATCH_USER`                   | Required alternative: scope one user owner.                        | —                                                     |
-| `PR_WATCH_REVIEW_REQUESTED`       | Filter by requested reviewer; empty watches all matching PRs.      | `@me`                                                 |
-| `PR_WATCH_REQUIRED_CHECKS`        | Require all required GitHub checks before review dispatch.         | `true`                                                |
-| `PR_WATCH_SEARCH_QUERY`           | Additional GitHub search qualifiers.                               | —                                                     |
-| `PR_WATCH_BLOCKED_ORGANIZATIONS`  | Whitespace-separated repository organizations to exclude.          | —                                                     |
-| `PR_WATCH_BLOCKED_USERS`          | Whitespace-separated PR authors to exclude.                        | —                                                     |
-| `PR_WATCH_BLOCKED_REPOSITORIES`   | Whitespace-separated `OWNER/REPO` values to exclude.               | —                                                     |
-| `PR_WATCH_INSTRUCTIONS`           | Additional review criteria.                                        | Correctness, security, regressions, and missing tests |
-| `PR_WATCH_INSTRUCTIONS_FILE`      | Read additional review criteria from a text file.                  | —                                                     |
-| `PR_WATCH_PROVIDER`               | `codex`, `claude`, or `omp`.                                       | `codex`                                               |
-| `PR_WATCH_TARGET`                 | Override the provider's `reviewer-PROVIDER` agent.                 | Provider reviewer                                     |
-| `PR_WATCH_REVIEW_POST_MODE`       | Review publication policy: `auto` or `human_gate`.                 | `auto`                                                |
-| `PR_WATCH_BABYSIT_REVIEWER`       | Exact reviewer to request and await; empty skips that phase.       | —                                                     |
-| `PR_WATCH_BABYSIT_SEARCH_QUERY`   | Additional owned-PR GitHub search qualifiers.                      | —                                                     |
-| `PR_WATCH_BABYSIT_INSTRUCTIONS`   | Additional babysitting criteria.                                   | CI and valid review feedback                          |
-| `PR_WATCH_BABYSIT_TARGET`         | Override the provider's `babysitter-PROVIDER` agent.               | Provider babysitter                                   |
-| `PR_WATCH_BABYSIT_STATE_DIR`      | Owned-PR dispatch, event, and heartbeat directory.                 | `.pr-watch/owned-prs`                                 |
-| `PR_WATCH_REVIEW_TIMEOUT`         | Base delay before dispatch, in seconds.                            | `0`                                                   |
-| `PR_WATCH_REVIEW_JITTER`          | Additional random delay, in seconds.                               | `0`                                                   |
-| `PR_WATCH_REVIEW_TIMEOUT_MINUTES` | Base delay before dispatch, in minutes.                            | `0`                                                   |
-| `PR_WATCH_REVIEW_JITTER_MINUTES`  | Additional random delay, in minutes.                               | `0`                                                   |
-| `PR_WATCH_LIMIT`                  | Maximum matching PRs per poll.                                     | `30`                                                  |
-| `PR_WATCH_MAX_DISPATCHES`         | Maximum new review dispatches per poll.                            | `1`                                                   |
-| `PR_WATCH_STATE_DIR`              | Review-request dispatch, event, and heartbeat directory.           | `.pr-watch/review-requests`                           |
-| `PR_WATCH_HOOK`                   | Optional executable notification hook.                             | —                                                     |
-| `PR_WATCH_HEARTBEAT_STALE_AFTER`  | Status heartbeat staleness threshold, in seconds.                  | `900`                                                 |
-| `PR_WATCH_PR_URL`                 | PR URL for direct dispatch or notification commands.               | —                                                     |
-| `PR_WATCH_HEAD_OID`               | Known head SHA for direct dispatch/lifecycle recording.            | Queried from GitHub                                   |
-| `PR_WATCH_EVENT`                  | Lifecycle event accepted by `notify.sh`; exported to custom hooks. | —                                                     |
-| `PUSHOVER_TOKEN`                  | Pushover application token; requires `PUSHOVER_USER_KEY`.          | —                                                     |
-| `PUSHOVER_USER_KEY`               | Pushover destination; requires `PUSHOVER_TOKEN`.                   | —                                                     |
-| `GC_CITY`                         | Gas City workspace root used to resolve helpers and default state. | Current directory                                     |
+| Environment variable               | Purpose                                                            | Default                                               |
+| ---------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------- |
+| `PR_WATCH_REPOSITORY`              | Required alternative: scope one `OWNER/REPOSITORY`.                | —                                                     |
+| `PR_WATCH_ORGANIZATION`            | Required alternative: scope one organization owner.                | —                                                     |
+| `PR_WATCH_USER`                    | Required alternative: scope one user owner.                        | —                                                     |
+| `PR_WATCH_REVIEW_REQUESTED`        | Filter by requested reviewer; empty watches all matching PRs.      | `@me`                                                 |
+| `PR_WATCH_REQUIRED_CHECKS`         | Require all required GitHub checks before review dispatch.         | `true`                                                |
+| `PR_WATCH_SEARCH_QUERY`            | Additional GitHub search qualifiers.                               | —                                                     |
+| `PR_WATCH_BLOCKED_ORGANIZATIONS`   | Whitespace-separated repository organizations to exclude.          | —                                                     |
+| `PR_WATCH_BLOCKED_USERS`           | Whitespace-separated PR authors to exclude.                        | —                                                     |
+| `PR_WATCH_BLOCKED_REPOSITORIES`    | Whitespace-separated `OWNER/REPO` values to exclude.               | —                                                     |
+| `PR_WATCH_INSTRUCTIONS`            | Additional review criteria.                                        | Correctness, security, regressions, and missing tests |
+| `PR_WATCH_INSTRUCTIONS_FILE`       | Read additional review criteria from a text file.                  | —                                                     |
+| `PR_WATCH_VOICE_INSTRUCTIONS_FILE` | Shared review and babysit voice/comment instructions file.         | `./instructions/voice.md`                             |
+| `PR_WATCH_PROVIDER`                | `codex`, `claude`, or `omp`.                                       | `codex`                                               |
+| `PR_WATCH_TARGET`                  | Override the provider's `reviewer-PROVIDER` agent.                 | Provider reviewer                                     |
+| `PR_WATCH_REVIEW_POST_MODE`        | Review publication policy: `auto` or `human_gate`.                 | `auto`                                                |
+| `PR_WATCH_BABYSIT_REVIEWER`        | Exact reviewer to request and await; empty skips that phase.       | —                                                     |
+| `PR_WATCH_BABYSIT_SEARCH_QUERY`    | Additional owned-PR GitHub search qualifiers.                      | —                                                     |
+| `PR_WATCH_BABYSIT_INSTRUCTIONS`    | Additional babysitting criteria.                                   | CI and valid review feedback                          |
+| `PR_WATCH_BABYSIT_TARGET`          | Override the provider's `babysitter-PROVIDER` agent.               | Provider babysitter                                   |
+| `PR_WATCH_BABYSIT_STATE_DIR`       | Owned-PR dispatch, event, and heartbeat directory.                 | `.pr-watch/owned-prs`                                 |
+| `PR_WATCH_REVIEW_TIMEOUT`          | Base delay before dispatch, in seconds.                            | `0`                                                   |
+| `PR_WATCH_REVIEW_JITTER`           | Additional random delay, in seconds.                               | `0`                                                   |
+| `PR_WATCH_REVIEW_TIMEOUT_MINUTES`  | Base delay before dispatch, in minutes.                            | `0`                                                   |
+| `PR_WATCH_REVIEW_JITTER_MINUTES`   | Additional random delay, in minutes.                               | `0`                                                   |
+| `PR_WATCH_LIMIT`                   | Maximum matching PRs per poll.                                     | `30`                                                  |
+| `PR_WATCH_MAX_DISPATCHES`          | Maximum new review dispatches per poll.                            | `1`                                                   |
+| `PR_WATCH_STATE_DIR`               | Review-request dispatch, event, and heartbeat directory.           | `.pr-watch/review-requests`                           |
+| `PR_WATCH_HOOK`                    | Optional executable notification hook.                             | —                                                     |
+| `PR_WATCH_HEARTBEAT_STALE_AFTER`   | Status heartbeat staleness threshold, in seconds.                  | `900`                                                 |
+| `PR_WATCH_PR_URL`                  | PR URL for direct dispatch or notification commands.               | —                                                     |
+| `PR_WATCH_HEAD_OID`                | Known head SHA for direct dispatch/lifecycle recording.            | Queried from GitHub                                   |
+| `PR_WATCH_EVENT`                   | Lifecycle event accepted by `notify.sh`; exported to custom hooks. | —                                                     |
+| `PUSHOVER_TOKEN`                   | Pushover application token; requires `PUSHOVER_USER_KEY`.          | —                                                     |
+| `PUSHOVER_USER_KEY`                | Pushover destination; requires `PUSHOVER_TOKEN`.                   | —                                                     |
+| `GC_CITY`                          | Gas City workspace root used to resolve helpers and default state. | Current directory                                     |
 
 ## Task reference
 

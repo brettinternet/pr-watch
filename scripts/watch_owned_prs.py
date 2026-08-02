@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import cast
 
+from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, read_voice_instructions
 from watch_review_requests import env_default
 from watcher_runtime import PollingWatcher, blocklist_qualifiers, parse_blocklists
 
@@ -34,6 +35,7 @@ Options:
   --block-repo OWNER/REPO    Exclude repository (repeatable; PR_WATCH_BLOCKED_REPOSITORIES)
   --instructions TEXT        Additional babysitting instructions (PR_WATCH_BABYSIT_INSTRUCTIONS)
   --instructions-file PATH   Read additional instructions from a file
+  --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH                Executable notification hook (PR_WATCH_HOOK)
   --provider NAME            claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT             Override the provider's babysitter agent
@@ -56,6 +58,9 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         "search_query": env.get("PR_WATCH_BABYSIT_SEARCH_QUERY", ""),
         "instructions": env_default("PR_WATCH_BABYSIT_INSTRUCTIONS"),
         "instructions_file": env_default("PR_WATCH_BABYSIT_INSTRUCTIONS_FILE"),
+        "voice_instructions_file": env_default(
+            "PR_WATCH_VOICE_INSTRUCTIONS_FILE", str(DEFAULT_VOICE_INSTRUCTIONS_FILE)
+        ),
         "hook": env_default("PR_WATCH_HOOK"),
         "provider": env_default("PR_WATCH_PROVIDER", "codex"),
         "target": env_default("PR_WATCH_BABYSIT_TARGET"),
@@ -74,6 +79,7 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         "--search-query": "search_query",
         "--instructions": "instructions",
         "--instructions-file": "instructions_file",
+        "--voice-instructions-file": "voice_instructions_file",
         "--hook": "hook",
         "--provider": "provider",
         "--target": "target",
@@ -157,6 +163,12 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         config["instructions"] = path.read_text().rstrip("\n")
     elif not config["instructions"]:
         config["instructions"] = "Keep CI green and address valid review feedback with minimal, tested fixes."
+    voice_instructions_file = str(config["voice_instructions_file"])
+    try:
+        config["voice_instructions"] = read_voice_instructions(voice_instructions_file)
+    except (OSError, UnicodeError):
+        print(f"Voice instructions file is not readable: {voice_instructions_file}", file=sys.stderr)
+        raise SystemExit(2)
 
     scope_count = sum(bool(scope) for scope in (config["repository"], config["organization"], config["user"]))
     if bool(config["all_repositories"]) and scope_count:
@@ -195,6 +207,7 @@ class OwnedPRWatcher(PollingWatcher):
             policy_values=(
                 str(config["reviewer"]),
                 str(config["instructions"]),
+                str(config.get("voice_instructions", "")),
                 str(config["provider"]),
                 str(config["target"]),
             ),
@@ -280,6 +293,8 @@ class OwnedPRWatcher(PollingWatcher):
                 "--pr", pr_url,
                 "--reviewer", str(self.config["reviewer"]),
                 "--instructions", str(self.config["instructions"]),
+                "--voice-instructions-file",
+                str(self.config.get("voice_instructions_file", DEFAULT_VOICE_INSTRUCTIONS_FILE)),
                 "--provider", str(self.config["provider"]),
                 "--target", str(self.config["target"]),
                 "--state-dir", str(self.state_dir),

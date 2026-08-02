@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from instruction_policy import SHARED_VOICE_INSTRUCTIONS_FILE, compose_instructions
+from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instructions
 from review_safety import (
     RATE_LIMIT_EXIT_CODE,
     SAFETY_EXIT_CODE,
@@ -39,6 +39,7 @@ Options:
   --pr URL                 Pull-request URL (required; PR_WATCH_PR_URL)
   --instructions TEXT      Additional review instructions (PR_WATCH_INSTRUCTIONS)
   --instructions-file PATH Read additional review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
+  --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH              Executable notification hook (PR_WATCH_HOOK)
   --provider NAME          claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
   --target AGENT           Override the selected provider's reviewer agent (PR_WATCH_TARGET)
@@ -71,6 +72,9 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "pr_url": env_or("PR_WATCH_PR_URL", ""),
         "instructions": os.environ.get("PR_WATCH_INSTRUCTIONS", ""),
         "instructions_file": os.environ.get("PR_WATCH_INSTRUCTIONS_FILE", ""),
+        "voice_instructions_file": env_or(
+            "PR_WATCH_VOICE_INSTRUCTIONS_FILE", str(DEFAULT_VOICE_INSTRUCTIONS_FILE)
+        ),
         "hook": os.environ.get("PR_WATCH_HOOK", ""),
         "provider": env_or("PR_WATCH_PROVIDER", "codex"),
         "target": os.environ.get("PR_WATCH_TARGET", ""),
@@ -90,6 +94,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "--pr": "pr_url",
         "--instructions": "instructions",
         "--instructions-file": "instructions_file",
+        "--voice-instructions-file": "voice_instructions_file",
         "--hook": "hook",
         "--provider": "provider",
         "--target": "target",
@@ -237,9 +242,9 @@ def main(argv: list[str]) -> int:
     elif not instructions:
         instructions = DEFAULT_INSTRUCTIONS
     try:
-        instructions = compose_instructions(instructions)
-    except OSError:
-        return fail(f"Shared voice instructions file is not readable: {SHARED_VOICE_INSTRUCTIONS_FILE}")
+        instructions = compose_instructions(instructions, values["voice_instructions_file"])
+    except (OSError, UnicodeError):
+        return fail(f"Voice instructions file is not readable: {values['voice_instructions_file']}")
 
     pr_url = values["pr_url"]
     if not pr_url:
