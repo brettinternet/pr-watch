@@ -320,6 +320,9 @@ class ReviewRequestWatcher(PollingWatcher):
     def direct_reviewer_login(self) -> tuple[bool, str, str]:
         if self.config["review_requested"] != "@me":
             return True, "", ""
+        return self.authenticated_viewer_login()
+
+    def authenticated_viewer_login(self) -> tuple[bool, str, str]:
         result = self.run_command(["gh", "api", "user"], capture=True)
         if result.returncode:
             return False, "", result.stderr.strip() or "Could not resolve authenticated GitHub login"
@@ -327,6 +330,47 @@ class ReviewRequestWatcher(PollingWatcher):
             return True, authenticated_login(result.stdout), ""
         except SafetyError as error:
             return False, "", str(error)
+
+    def current_head_review(
+        self, pr_url: str, viewer_login: str
+    ) -> tuple[bool, str, bool, str]:
+        result = self.run_command(
+            ["gh", "pr", "view", pr_url, "--json", "headRefOid,reviews"],
+            capture=True,
+        )
+        if result.returncode:
+            return False, "", False, result.stderr.strip() or "Could not read pull-request reviews"
+        try:
+            details = json.loads(result.stdout)
+        except (TypeError, json.JSONDecodeError):
+            return False, "", False, "GitHub returned invalid pull-request review JSON"
+        if not isinstance(details, dict) or not isinstance(details.get("headRefOid"), str) or not details["headRefOid"]:
+            return False, "", False, "GitHub returned malformed pull-request review data"
+        reviews = details.get("reviews")
+        if not isinstance(reviews, list):
+            return False, "", False, "GitHub returned malformed pull-request review data"
+        head_oid = details["headRefOid"]
+        reviewed = False
+        for review in reviews:
+            if not isinstance(review, dict) or not isinstance(review.get("author"), dict):
+                return False, "", False, "GitHub returned malformed pull-request review data"
+            login = review["author"].get("login")
+            if not isinstance(login, str) or not login:
+                return False, "", False, "GitHub returned malformed pull-request review data"
+            if "commit" in review:
+                commit = review["commit"]
+                commit_oid = commit.get("oid") if isinstance(commit, dict) else None
+            else:
+                commit_oid = review.get("commitOid")
+            if not isinstance(commit_oid, str) or not commit_oid:
+                return False, "", False, "GitHub returned malformed pull-request review data"
+            if (
+                login.casefold() == viewer_login.casefold()
+                and commit_oid == head_oid
+            ):
+                reviewed = True
+                break
+        return True, head_oid, reviewed, ""
 
     def directly_requested(self, pr_url: str, login: str) -> tuple[bool, bool, str]:
         try:
@@ -391,6 +435,13 @@ class ReviewRequestWatcher(PollingWatcher):
             self.write_heartbeat("failure", error)
             self.record_event("failed", "", "", error)
             return False
+        viewer_login = direct_login
+        if not viewer_login:
+            ok, viewer_login, error = self.authenticated_viewer_login()
+            if not ok:
+                self.write_heartbeat("failure", error)
+                self.record_event("failed", "", "", error)
+                return False
         dispatched = 0
         for pr_url in pr_urls.splitlines():
             if dispatched >= cast(int, self.config["max_dispatches"]):
@@ -458,6 +509,17 @@ class ReviewRequestWatcher(PollingWatcher):
                 if not requested:
                     self.record_event("skipped", pr_url, head_oid, "Direct @me review request was removed before dispatch")
                     continue
+            ok, reviewed_head_oid, reviewed, error = self.current_head_review(pr_url, viewer_login)
+            if not ok:
+                self.write_heartbeat("failure", error)
+                self.record_event("failed", pr_url, head_oid, error)
+                return False
+            if reviewed_head_oid != head_oid:
+                self.record_event("skipped", pr_url, head_oid, "Head changed before checking existing review")
+                continue
+            if reviewed:
+                self.record_event("skipped", pr_url, head_oid, "Authenticated user already reviewed the current head")
+                continue
             self.record_event("discovered", pr_url, head_oid)
             dispatch_args = [
                 "--pr", pr_url,

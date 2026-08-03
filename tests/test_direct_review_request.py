@@ -98,6 +98,46 @@ class DirectReviewRequestTests(unittest.TestCase):
                 self.assertFalse(requested)
                 self.assertTrue(error)
 
+    def test_current_head_review_matches_authenticated_viewer_only(self) -> None:
+        watcher = self.watcher("acme/developers")
+        cases = [
+            ('{"headRefOid":"head-seven","reviews":[{"author":{"login":"brett"},"commit":{"oid":"head-seven"}}]}', True),
+            ('{"headRefOid":"head-seven","reviews":[{"author":{"login":"brett"},"commit":{"oid":"old-head"}}]}', False),
+            ('{"headRefOid":"head-seven","reviews":[{"author":{"login":"other"},"commit":{"oid":"head-seven"}}]}', False),
+        ]
+        for body, expected in cases:
+            with self.subTest(body=body), mock.patch.object(
+                watcher,
+                "run_command",
+                return_value=subprocess.CompletedProcess([], 0, body, ""),
+            ):
+                self.assertEqual(
+                    watcher.current_head_review("https://github.com/acme/widgets/pull/7", "brett")[2],
+                    expected,
+                )
+
+    def test_current_head_review_fails_closed_on_github_read_failure(self) -> None:
+        watcher = self.watcher("acme/developers")
+        cases = [
+            subprocess.CompletedProcess([], 1, "", "forbidden"),
+            subprocess.CompletedProcess(
+                [], 0, '{"headRefOid":"head-seven","reviews":[{"author":{"login":"brett"}}]}', ""
+            ),
+            subprocess.CompletedProcess(
+                [], 0, '{"headRefOid":"head-seven","reviews":[{"author":{"login":"brett"},"commit":null,"commitOid":"head-seven"}]}', ""
+            ),
+        ]
+        for response in cases:
+            with self.subTest(response=response), mock.patch.object(
+                watcher, "run_command", return_value=response
+            ):
+                ok, head_oid, reviewed, error = watcher.current_head_review(
+                    "https://github.com/acme/widgets/pull/7", "brett"
+                )
+            self.assertFalse(ok)
+            self.assertEqual((head_oid, reviewed), ("", False))
+            self.assertTrue(error)
+
     def dispatch_watcher(self, state_dir: str) -> watch_review_requests.ReviewRequestWatcher:
         return watch_review_requests.ReviewRequestWatcher(
             {
@@ -135,6 +175,91 @@ class DirectReviewRequestTests(unittest.TestCase):
             ), mock.patch.object(watcher, "record_event"), mock.patch.object(
                 watcher, "write_heartbeat"
             ), mock.patch.object(watcher, "run_command") as run_command:
+                self.assertTrue(watcher.dispatch_once())
+            run_command.assert_not_called()
+
+    def test_existing_viewer_review_skips_with_empty_local_state(self) -> None:
+        with tempfile.TemporaryDirectory() as state_dir:
+            watcher = self.dispatch_watcher(state_dir)
+            with mock.patch.object(
+                watcher,
+                "gh_text",
+                side_effect=[
+                    (True, "https://github.com/acme/widgets/pull/7", ""),
+                    (True, "head-seven", ""),
+                ],
+            ), mock.patch.object(
+                watcher, "direct_reviewer_login", return_value=(True, "brett", "")
+            ), mock.patch.object(
+                watcher, "directly_requested", return_value=(True, True, "")
+            ), mock.patch.object(
+                watcher,
+                "run_command",
+                return_value=subprocess.CompletedProcess(
+                    [],
+                    0,
+                    '{"headRefOid":"head-seven","reviews":[{"author":{"login":"brett"},"commit":{"oid":"head-seven"}}]}',
+                    "",
+                ),
+            ), mock.patch.object(watcher, "record_event") as record_event, mock.patch.object(
+                watcher, "write_heartbeat"
+            ):
+                self.assertTrue(watcher.dispatch_once())
+            self.assertIn("Authenticated user already reviewed the current head", record_event.call_args.args)
+
+    def test_older_head_review_does_not_skip_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory() as state_dir:
+            watcher = self.dispatch_watcher(state_dir)
+            dispatch_result = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.object(
+                watcher,
+                "gh_text",
+                side_effect=[
+                    (True, "https://github.com/acme/widgets/pull/7", ""),
+                    (True, "head-seven", ""),
+                ],
+            ), mock.patch.object(
+                watcher, "direct_reviewer_login", return_value=(True, "brett", "")
+            ), mock.patch.object(
+                watcher, "directly_requested", return_value=(True, True, "")
+            ), mock.patch.object(
+                watcher,
+                "run_command",
+                side_effect=[
+                    subprocess.CompletedProcess(
+                        [],
+                        0,
+                        '{"headRefOid":"head-seven","reviews":[{"author":{"login":"brett"},"commit":{"oid":"old-head"}}]}',
+                        "",
+                    ),
+                    dispatch_result,
+                ],
+            ), mock.patch.object(watcher, "record_event"), mock.patch.object(
+                watcher, "write_heartbeat"
+            ), mock.patch.object(watcher, "mark_dispatched") as mark_dispatched:
+                self.assertTrue(watcher.dispatch_once())
+            mark_dispatched.assert_called_once_with(
+                "https://github.com/acme/widgets/pull/7", "head-seven"
+            )
+
+    def test_local_dispatch_identity_still_skips_before_github_review_probe(self) -> None:
+        with tempfile.TemporaryDirectory() as state_dir:
+            watcher = self.dispatch_watcher(state_dir)
+            pr_url = "https://github.com/acme/widgets/pull/7"
+            Path(state_dir, "dispatched-prs").write_text(
+                watcher.identity_key(pr_url, "head-seven") + "\n"
+            )
+            with mock.patch.object(
+                watcher,
+                "gh_text",
+                side_effect=[(True, pr_url, ""), (True, "head-seven", "")],
+            ), mock.patch.object(
+                watcher, "direct_reviewer_login", return_value=(True, "brett", "")
+            ), mock.patch.object(
+                watcher, "directly_requested", return_value=(True, True, "")
+            ), mock.patch.object(watcher, "run_command") as run_command, mock.patch.object(
+                watcher, "write_heartbeat"
+            ):
                 self.assertTrue(watcher.dispatch_once())
             run_command.assert_not_called()
 
@@ -179,7 +304,17 @@ class DirectReviewRequestTests(unittest.TestCase):
             ), mock.patch.object(watcher, "record_event"), mock.patch.object(
                 watcher, "write_heartbeat"
             ), mock.patch.object(
-                watcher, "run_command", return_value=dispatch_result
+                watcher,
+                "run_command",
+                side_effect=[
+                    subprocess.CompletedProcess(
+                        [],
+                        0,
+                        '{"headRefOid":"head-seven","reviews":[]}',
+                        "",
+                    ),
+                    dispatch_result,
+                ],
             ) as run_command, mock.patch.object(
                 watcher, "mark_dispatched"
             ):

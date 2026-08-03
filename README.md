@@ -99,7 +99,7 @@ task review:once -- --repo OWNER/REPOSITORY --no-review-requested
 
 The equivalent environment variable is `PR_WATCH_REVIEW_REQUESTED` and defaults to `@me`. Set it to an empty value to watch all matching open PRs across the global search or optional scope. The same setting applies to `task review:status`.
 
-`@me` is fail-closed: search results are only candidates. Before dispatch, the watcher resolves the authenticated login and requires that login in GitHub's direct requested-users list. A request for a team containing that user does not qualify, and the direct request is checked again immediately before dispatch.
+`@me` is fail-closed: search results are only candidates. Before dispatch, the watcher resolves the authenticated login and requires that login in GitHub's direct requested-users list. A request for a team containing that user does not qualify, and the direct request is checked again immediately before dispatch. For every filter mode (including a custom user/team and `--no-review-requested`), it also skips a PR when that authenticated user already submitted a review on the current head SHA; GitHub read failures fail closed.
 
 ### Add GitHub search qualifiers
 
@@ -387,18 +387,18 @@ The review-request watcher dispatches each unique combination of:
 - provider
 - target agent
 
-A new commit, different criteria, another provider, or another target creates a new dispatch identity automatically.
+A new commit, different criteria, another provider, or another target creates a new dispatch identity automatically. A changed identity is eligible only when the authenticated user has not already reviewed the current head; once reviewed, a new commit is required before another automatic review.
 
 The owned-PR watcher dispatches one long-lived babysitter for each PR plus babysitting policy (reviewer, instructions, provider, and target). A head change does not create a second babysitter because the existing workflow owns pushes, CI changes, and reviewer follow-ups until its terminal result.
 
-To intentionally retry every identity in the default repository state directory, clear that state and poll again:
+To retry locally dispatched work that has not produced a GitHub review, clear the default repository state directory and poll again:
 
 ```sh
 task state:clear
 task review:once -- --repo OWNER/REPOSITORY
 ```
 
-`task state:clear` removes all local dispatch, event, and heartbeat evidence under the repository's `.pr-watch`; use it deliberately because the next poll can redispatch every matching PR. It does not follow a custom `PR_WATCH_STATE_DIR`. For a custom directory, inspect it first and remove that explicit directory with `trash /absolute/path/to/custom-state`.
+`task state:clear` removes all local dispatch, event, and heartbeat evidence under the repository's `.pr-watch`; use it deliberately because the next poll can redispatch matching PRs without a current-head review by the authenticated user. GitHub review history still prevents re-reviewing an unchanged head. The task does not follow a custom `PR_WATCH_STATE_DIR`. For a custom directory, inspect it first and remove that explicit directory with `trash /absolute/path/to/custom-state`.
 
 ## Local state
 
@@ -579,7 +579,7 @@ GitHub is authoritative. Confirm that the authenticated reviewer posted against 
 
 ### Force a re-review
 
-Prefer pushing a new commit or changing review criteria, which creates a new identity. Use `task state:clear` only when you intentionally want every currently matching PR to become dispatchable again.
+Push a new commit so the PR has a new head. Changing review criteria or clearing local state does not bypass a current-head review recorded on GitHub.
 
 ## Workflow details
 
@@ -587,7 +587,8 @@ Prefer pushing a new commit or changing review criteria, which creates a new ide
 2. It reads each current head SHA and skips an existing PR/head/policy dispatch identity.
 3. After any configured delay, it revalidates the review request and head.
 4. By default, it confirms every required GitHub check is satisfied and that the head did not change during the check.
-5. The central safety gate checks the emergency latch and rolling-hour budget, then issues a single-use authorization bound to that PR before dispatching the formula.
-6. The reviewer inspects the PR with `gh pr view` and `gh pr diff`. In `mail` mode it mails the exact draft to `human` and passively waits for an explicit approval reply.
-7. The publish helper rechecks scope, emergency state, expiry, PR/head/draft binding, mail approval when required, and single use before posting.
-8. The reviewer records the `reviewed` lifecycle event; optional Pushover or custom hooks run afterward.
+5. Immediately before dispatch, it rechecks the head and submitted reviews and skips a current-head review by the authenticated user.
+6. The central safety gate checks the emergency latch and rolling-hour budget, then issues a single-use authorization bound to that PR before dispatching the formula.
+7. The reviewer inspects the PR with `gh pr view` and `gh pr diff`. In `mail` mode it mails the exact draft to `human` and passively waits for an explicit approval reply.
+8. The publish helper rechecks scope, emergency state, expiry, PR/head/draft binding, mail approval when required, and single use before posting.
+9. The reviewer records the `reviewed` lifecycle event; optional Pushover or custom hooks run afterward.

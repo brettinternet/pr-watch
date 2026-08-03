@@ -122,6 +122,19 @@ if [[ $1 == pr && $2 == view ]]; then
     */1) number=1; head="head-one-$suffix" ;;
     */2) number=2; head="head-two-$suffix" ;;
   esac
+  if [[ $* == *headRefOid,reviews* ]]; then
+    review_login=""
+    case $number in
+      1) review_login=${FAKE_CURRENT_REVIEW_PR1:-} ;;
+      2) review_login=${FAKE_CURRENT_REVIEW_PR2:-} ;;
+    esac
+    if [[ -n $review_login ]]; then
+      printf '{"headRefOid":"%s","reviews":[{"author":{"login":"%s"},"commit":{"oid":"%s"}}]}\n' "$head" "$review_login" "$head"
+    else
+      printf '{"headRefOid":"%s","reviews":[]}\n' "$head"
+    fi
+    exit 0
+  fi
   if [[ $* == *number,state,url,headRefOid,headRefName,headRepository,author,isDraft* ]]; then
     printf '{"number":%s,"state":"OPEN","url":"%s","headRefOid":"%s","headRefName":"feature-%s","headRepository":{"nameWithOwner":"brett/widgets"},"author":{"login":"brett"},"isDraft":false}\n' \
       "$number" "$3" "$head" "$number"
@@ -357,6 +370,18 @@ GH_SEARCH_LOG="$tmp/review-requested-default.log" \
   --repo acme/widgets \
   --state-dir "$tmp/review-requested-default"
 grep -Fq -- '--review-requested @me' "$tmp/review-requested-default.log"
+
+PATH="$tmp/bin:$PATH" \
+GC_CITY="$watch_city" \
+GC_LOG="$tmp/reviewed-head-gc.log" \
+FAKE_CURRENT_REVIEW_PR1=brett \
+FAKE_CURRENT_REVIEW_PR2=brett \
+"$root/scripts/watch-review-requests.sh" \
+  --repo acme/widgets \
+  --state-dir "$tmp/reviewed-head" \
+  --max-dispatches 2
+test ! -s "$tmp/reviewed-head/dispatched-prs"
+grep -Fq -- 'Authenticated user already reviewed the current head' "$tmp/reviewed-head/events.jsonl"
 
 PATH="$tmp/bin:$PATH" \
 GC_CITY="$watch_city" \
