@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import tempfile
 import time
 import hashlib
@@ -250,6 +251,35 @@ def reserve_dispatch_and_issue_authorization(
             authorizations[token]["expires_at"] = None
         _atomic_write(auth_path, authorizations)
         return token
+
+
+def stamp_session_link(env: Mapping[str, str] | None = None) -> None:
+    """Stamp the durable session back-reference on the running step bead.
+
+    Run detail links a node to its session through ``gc.session_id``, which Gas
+    City writes only during ``gc hook claim``. A formula-run review step never
+    claims, so it carries just the ambiguous ``gc.session_name`` alias and the
+    dashboard reports ``session_unresolved`` once the reviewer session retires.
+    Stamping the durable ID while the session is alive keeps the link resolvable
+    afterwards, because the resolver honours a stamped ID independently of the
+    active-session index.
+
+    This is dashboard evidence, never a publication gate, so any failure is
+    deliberately non-fatal.
+    """
+    values = os.environ if env is None else env
+    session_id = values.get("GC_SESSION_ID", "").strip()
+    bead_id = values.get("GC_BEAD_ID", "").strip()
+    if not session_id or not bead_id:
+        return
+    command = ["gc", "bd", "update", bead_id, "--set-metadata", f"gc.session_id={session_id}"]
+    session_name = values.get("GC_SESSION_NAME", "").strip()
+    if session_name:
+        command += ["--set-metadata", f"gc.session_name={session_name}"]
+    try:
+        subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except OSError:
+        pass
 
 
 def canonical_draft(action: str, body: str) -> tuple[str, str]:

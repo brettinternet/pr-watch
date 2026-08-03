@@ -20,6 +20,7 @@ from review_safety import (
     publication_environment,
     resolve_scope,
     safety_lock,
+    stamp_session_link,
     _atomic_write,
 )
 
@@ -116,6 +117,8 @@ def _mail_identifiers(value: object) -> tuple[str, str]:
 
 
 def send_request(pr_url: str, head_oid: str, action: str, body: str, *, token: str, direct_reviewer: str = "") -> dict[str, str]:
+    # Stamp while the session is alive; it may retire during the approval wait.
+    stamp_session_link()
     canonical = canonicalize_pr_url(pr_url)
     if not head_oid.strip():
         raise SafetyError("--head-oid is required")

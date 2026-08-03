@@ -18,6 +18,7 @@ from review_safety import (
     draft_digest,
     direct_reviewer_requested,
     requested_reviewers_endpoint,
+    stamp_session_link,
 )
 
 
@@ -154,6 +155,9 @@ def _activate_gate(token: str, canonical: str, direct_reviewer: str, supplied_he
 
 
 def main(argv: list[str]) -> int:
+    # Every review — auto or mail — publishes through here, so this is the one
+    # call site that reliably links the run node to its reviewer session.
+    stamp_session_link()
     try:
         token, pr_url, direct_reviewer, supplied_head, flags = parse_args(argv)
         if not token or not pr_url:
