@@ -201,7 +201,7 @@ task review:once -- \
 
 The criteria are included in the dispatch identity. Changing them causes the same PR head to be reviewed again under the new policy.
 
-### Require approval before posting a review
+### Require human authorization before posting a review
 
 ```sh
 task review:once -- \
@@ -209,7 +209,7 @@ task review:once -- \
   --post-mode mail
 ```
 
-`mail` sends the exact proposed review to the Gas City `human` mailbox and passively parks the reviewer without a timeout. Reply `approve` in that mail thread to post the bound draft. Any other reply leaves publication blocked so the draft can be revised or rejected. Silence never posts. The default `auto` mode preserves immediate publication.
+`mail` sends the exact proposed review—either a comment or an approval—to the Gas City `human` mailbox and passively parks the reviewer without a timeout. Reply `approve` in that mail thread to post the bound draft. Any other reply leaves publication blocked so the draft can be revised or rejected. Silence never posts. The default `auto` mode immediately posts the review, which may be either a comment or an approval.
 
 The post mode is part of the dispatch identity. Approval is bound to the PR, current head, exact review action and body, and the specific mail thread; changing the draft requires a new approval request.
 
