@@ -1,0 +1,8 @@
+[order]
+description = "Publish approvals stranded by reviewer-session retirement"
+scope = "city"
+trigger = "cooldown"
+interval = "2m"
+exec = "$ORDER_DIR/../scripts/run-approval-reconcile-order.sh"
+timeout = "10m"
+idempotent = true
