@@ -1,3 +1,5 @@
+include = ["city.local.toml"]
+
 [workspace]
 provider = "omp"
 

@@ -16,10 +16,12 @@ tasks:
       - bun install
       - task: lefthook
       - task: create-env-file
+      - task: create-city-local-toml
       - ./scripts/preflight.sh
 
   city:init:
     desc: Initialize and register local Gas City and Beads state
+    deps: [create-city-local-toml]
     cmd: ./scripts/preflight.sh
 
   city:start:
@@ -145,6 +147,13 @@ tasks:
       - cp example.env .env
     status:
       - test -f .env
+
+  create-city-local-toml:
+    desc: Create local Gas City configuration file
+    cmds:
+      - cp example.city.local.toml city.local.toml
+    status:
+      - test -f city.local.toml
 
   direnv:
     desc: Run direnv hooks

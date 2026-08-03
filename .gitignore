@@ -20,6 +20,7 @@ hooks/
 
 # Local configuration and watcher state
 .env
+city.local.toml
 .pr-watch/
 .worktrees/
 

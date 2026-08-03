@@ -291,7 +291,7 @@ chmod +x "$tmp/hook"
 
 # Task preflight bootstraps a committed workspace once, then starts repeatedly.
 mkdir -p "$tmp/preflight/scripts"
-cp "$root/Taskfile.yaml" "$root/city.toml" "$root/pack.toml" "$root/lefthook.yaml" "$root/example.env" "$tmp/preflight/"
+cp "$root/Taskfile.yaml" "$root/city.toml" "$root/pack.toml" "$root/lefthook.yaml" "$root/example.env" "$root/example.city.local.toml" "$tmp/preflight/"
 cp "$root/scripts/preflight.sh" "$tmp/preflight/scripts/"
 for tool in mise bun lefthook; do
   cat >"$tmp/bin/$tool" <<'EOF'
@@ -313,7 +313,11 @@ EOF
   chmod +x "$tmp/bin/$tool"
 done
 PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" GC_SUPERVISOR_STATE="$tmp/preflight-supervisor" DOLT_STATE="$tmp/preflight-dolt" DOLT_LOG="$tmp/preflight-dolt.log" BREW_LOG="$tmp/preflight-brew.log" task --dir "$tmp/preflight" init
+test -f "$tmp/preflight/city.local.toml"
+test "$(cat "$tmp/preflight/city.local.toml")" = '# Local Gas City overrides. This file is intentionally ignored.'
+printf '%s\n' '# Preserve machine-local overrides.' >"$tmp/preflight/city.local.toml"
 PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" GC_SUPERVISOR_STATE="$tmp/preflight-supervisor" DOLT_STATE="$tmp/preflight-dolt" DOLT_LOG="$tmp/preflight-dolt.log" BREW_LOG="$tmp/preflight-brew.log" task --dir "$tmp/preflight" city:start
+test "$(cat "$tmp/preflight/city.local.toml")" = '# Preserve machine-local overrides.'
 PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" GC_SUPERVISOR_STATE="$tmp/preflight-supervisor" DOLT_STATE="$tmp/preflight-dolt" DOLT_LOG="$tmp/preflight-dolt.log" BREW_LOG="$tmp/preflight-brew.log" task --dir "$tmp/preflight" city:start
 test "$(grep -Fc -- 'init --file city.toml --preserve-existing --no-start .' "$tmp/preflight-gc.log")" -eq 1
 test "$(grep -xc -- 'supervisor status' "$tmp/preflight-gc.log")" -eq 3
