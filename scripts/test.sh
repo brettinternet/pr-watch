@@ -174,11 +174,24 @@ if [[ ${1:-} == event && ${2:-} == emit ]]; then
   exit 0
 fi
 printf '%s\n' "$*" >>"$GC_LOG"
+if [[ ${1:-} == supervisor && ${2:-} == status ]]; then
+  test -f "$GC_SUPERVISOR_STATE"
+  exit
+fi
+if [[ ${1:-} == supervisor && ${2:-} == start ]]; then
+  touch "$GC_SUPERVISOR_STATE"
+  exit
+fi
 if [[ ${1:-} == init ]]; then
   mkdir -p .gc .beads
   touch .gc/site.toml
   printf '%s\n' '{}' >.beads/metadata.json
-  exit 0
+  exit
+fi
+if [[ ${1:-} == start ]]; then
+  mkdir -p .beads
+  printf '%s\n' '{}' >.beads/metadata.json
+  exit
 fi
 if [[ ${1:-} == sling && ${2:-} == --json ]]; then
   # Detailed dispatch integration cases intentionally isolate themselves from
@@ -193,6 +206,52 @@ if [[ ${1:-} == sling && ${2:-} == --json ]]; then
 fi
 EOF
 chmod +x "$tmp/bin/gc"
+
+cat >"$tmp/bin/git" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $1 == config && $2 == --get ]]; then
+  case $3 in
+    user.name) value=${FAKE_GIT_NAME-Test User} ;;
+    user.email) value=${FAKE_GIT_EMAIL-test@example.com} ;;
+    *) exit 1 ;;
+  esac
+  test -n "$value"
+  printf '%s\n' "$value"
+  exit
+fi
+exit 1
+EOF
+chmod +x "$tmp/bin/git"
+
+cat >"$tmp/bin/dolt" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+field=${4:-}
+case "${3:-}" in
+  --get)
+    test -f "$DOLT_STATE/$field"
+    cat "$DOLT_STATE/$field"
+    ;;
+  --add)
+    mkdir -p "$DOLT_STATE"
+    printf '%s\n' "$5" >"$DOLT_STATE/$field"
+    printf '%s\n' "$*" >>"$DOLT_LOG"
+    ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$tmp/bin/dolt"
+
+cat >"$tmp/bin/brew" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$BREW_LOG"
+EOF
+chmod +x "$tmp/bin/brew"
+
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tmp/bin/flock"
+chmod +x "$tmp/bin/flock"
 
 cat >"$tmp/bin/sleep" <<'EOF'
 #!/usr/bin/env bash
@@ -253,13 +312,72 @@ fi
 EOF
   chmod +x "$tmp/bin/$tool"
 done
-PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" task --dir "$tmp/preflight" init
-PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" task --dir "$tmp/preflight" city:start
-PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" task --dir "$tmp/preflight" city:start
+PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" GC_SUPERVISOR_STATE="$tmp/preflight-supervisor" DOLT_STATE="$tmp/preflight-dolt" DOLT_LOG="$tmp/preflight-dolt.log" BREW_LOG="$tmp/preflight-brew.log" task --dir "$tmp/preflight" init
+PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" GC_SUPERVISOR_STATE="$tmp/preflight-supervisor" DOLT_STATE="$tmp/preflight-dolt" DOLT_LOG="$tmp/preflight-dolt.log" BREW_LOG="$tmp/preflight-brew.log" task --dir "$tmp/preflight" city:start
+PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" GC_SUPERVISOR_STATE="$tmp/preflight-supervisor" DOLT_STATE="$tmp/preflight-dolt" DOLT_LOG="$tmp/preflight-dolt.log" BREW_LOG="$tmp/preflight-brew.log" task --dir "$tmp/preflight" city:start
 test "$(grep -Fc -- 'init --file city.toml --preserve-existing --no-start .' "$tmp/preflight-gc.log")" -eq 1
-test "$(grep -xc -- 'start' "$tmp/preflight-gc.log")" -eq 2
+test "$(grep -xc -- 'supervisor status' "$tmp/preflight-gc.log")" -eq 3
+test "$(grep -xc -- 'supervisor start' "$tmp/preflight-gc.log")" -eq 1
+test "$(grep -xc -- 'start' "$tmp/preflight-gc.log")" -eq 3
 test "$(grep -Fc -- 'beads city use-managed' "$tmp/preflight-gc.log")" -eq 3
 test "$(grep -Fc -- 'beads health --quiet' "$tmp/preflight-gc.log")" -eq 3
+test "$(cat "$tmp/preflight-dolt/user.name")" = 'Test User'
+test "$(cat "$tmp/preflight-dolt/user.email")" = 'test@example.com'
+test ! -e "$tmp/preflight-brew.log"
+
+# A partial city must resume with gc start instead of retrying gc init.
+mkdir -p "$tmp/partial-city/.gc" "$tmp/partial-city/scripts"
+cp "$root/city.toml" "$tmp/partial-city/"
+cp "$root/scripts/preflight.sh" "$tmp/partial-city/scripts/"
+touch "$tmp/partial-city/.gc/site.toml"
+PATH="$tmp/bin:$PATH" GC_LOG="$tmp/partial-gc.log" GC_SUPERVISOR_STATE="$tmp/partial-supervisor" DOLT_STATE="$tmp/partial-dolt" DOLT_LOG="$tmp/partial-dolt.log" BREW_LOG="$tmp/partial-brew.log" "$tmp/partial-city/scripts/preflight.sh"
+test ! -e "$tmp/partial-gc.log" || test "$(grep -Fc -- 'init --file city.toml --preserve-existing --no-start .' "$tmp/partial-gc.log")" -eq 0
+test -f "$tmp/partial-city/.beads/metadata.json"
+test "$(grep -xc -- 'start' "$tmp/partial-gc.log")" -eq 1
+
+# Missing Homebrew must stop before any city mutation when flock is unavailable.
+mkdir -p "$tmp/no-flock-bin" "$tmp/no-flock-city/scripts"
+for tool in gc git dolt mise gh; do ln -s "$tmp/bin/$tool" "$tmp/no-flock-bin/$tool"; done
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tmp/no-flock-bin/jq"
+chmod +x "$tmp/no-flock-bin/jq"
+cp "$root/city.toml" "$tmp/no-flock-city/"
+cp "$root/scripts/preflight.sh" "$tmp/no-flock-city/scripts/"
+if PATH="$tmp/no-flock-bin:/usr/bin:/bin" GC_LOG="$tmp/no-flock-gc.log" GC_SUPERVISOR_STATE="$tmp/no-flock-supervisor" DOLT_STATE="$tmp/no-flock-dolt" DOLT_LOG="$tmp/no-flock-dolt.log" BREW_LOG="$tmp/no-flock-brew.log" "$tmp/no-flock-city/scripts/preflight.sh"; then
+  printf 'Preflight accepted a missing flock without Homebrew.\n' >&2
+  exit 1
+fi
+test ! -e "$tmp/no-flock-city/.gc"
+test ! -e "$tmp/no-flock-gc.log"
+
+# Missing flock is installed through Homebrew before city initialization.
+mkdir -p "$tmp/brew-bin" "$tmp/brew-city/scripts"
+for tool in gc git dolt mise gh brew; do ln -s "$tmp/bin/$tool" "$tmp/brew-bin/$tool"; done
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tmp/brew-bin/jq"
+chmod +x "$tmp/brew-bin/jq"
+cp "$root/city.toml" "$tmp/brew-city/"
+cp "$root/scripts/preflight.sh" "$tmp/brew-city/scripts/"
+PATH="$tmp/brew-bin:/usr/bin:/bin" GC_LOG="$tmp/brew-gc.log" GC_SUPERVISOR_STATE="$tmp/brew-supervisor" DOLT_STATE="$tmp/brew-dolt" DOLT_LOG="$tmp/brew-dolt.log" BREW_LOG="$tmp/brew-install.log" "$tmp/brew-city/scripts/preflight.sh"
+test "$(grep -xc -- 'install flock' "$tmp/brew-install.log")" -eq 1
+
+# Missing Git identity must stop before any city mutation.
+mkdir -p "$tmp/missing-git-city/scripts"
+cp "$root/city.toml" "$tmp/missing-git-city/"
+cp "$root/scripts/preflight.sh" "$tmp/missing-git-city/scripts/"
+if PATH="$tmp/bin:$PATH" GC_LOG="$tmp/missing-git-gc.log" GC_SUPERVISOR_STATE="$tmp/missing-git-supervisor" DOLT_STATE="$tmp/missing-git-dolt" DOLT_LOG="$tmp/missing-git-dolt.log" BREW_LOG="$tmp/missing-git-brew.log" FAKE_GIT_NAME= "$tmp/missing-git-city/scripts/preflight.sh"; then
+  printf 'Preflight accepted a missing Git identity.\n' >&2
+  exit 1
+fi
+test ! -e "$tmp/missing-git-city/.gc"
+test ! -e "$tmp/missing-git-gc.log"
+
+# Existing Dolt identity does not require a Git identity.
+mkdir -p "$tmp/dolt-only-city/scripts" "$tmp/dolt-only-state"
+cp "$root/city.toml" "$tmp/dolt-only-city/"
+cp "$root/scripts/preflight.sh" "$tmp/dolt-only-city/scripts/"
+printf '%s\n' 'Dolt User' >"$tmp/dolt-only-state/user.name"
+printf '%s\n' 'dolt@example.com' >"$tmp/dolt-only-state/user.email"
+PATH="$tmp/bin:$PATH" GC_LOG="$tmp/dolt-only-gc.log" GC_SUPERVISOR_STATE="$tmp/dolt-only-supervisor" DOLT_STATE="$tmp/dolt-only-state" DOLT_LOG="$tmp/dolt-only-dolt.log" BREW_LOG="$tmp/dolt-only-brew.log" FAKE_GIT_NAME= FAKE_GIT_EMAIL= "$tmp/dolt-only-city/scripts/preflight.sh"
+test ! -e "$tmp/dolt-only-dolt.log"
 
 # Preflight installs missing configured tools and uses them in the same process.
 mkdir -p "$tmp/tool-bootstrap/bin" "$tmp/tool-bootstrap/project/scripts"
@@ -288,6 +406,26 @@ done
 chmod +x "$tool_dir/gc" "$tool_dir/gh" "$tool_dir/jq"
 EOF
 chmod +x "$tmp/tool-bootstrap/bin/mise"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tmp/tool-bootstrap/bin/flock"
+cat >"$tmp/tool-bootstrap/bin/git" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+case ${3:-} in
+  user.name) printf '%s\n' 'Test User' ;;
+  user.email) printf '%s\n' 'test@example.com' ;;
+  *) exit 1 ;;
+esac
+EOF
+cat >"$tmp/tool-bootstrap/bin/dolt" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+case ${3:-} in
+  --get) exit 1 ;;
+  --add) exit 0 ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$tmp/tool-bootstrap/bin/flock" "$tmp/tool-bootstrap/bin/git" "$tmp/tool-bootstrap/bin/dolt"
 PATH="$tmp/tool-bootstrap/bin:/usr/bin:/bin" \
 MISE_LOG="$tmp/tool-bootstrap/mise.log" \
 GC_LOG="$tmp/tool-bootstrap/gc.log" \

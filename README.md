@@ -44,7 +44,7 @@ gh auth login
 task review:once
 ```
 
-`task init` creates any missing local Gas City and Beads state. One-shot global discovery requires the CLI-only `--all-repositories` flag; it can never be persisted for recurring discovery. Requested-review dispatch is capped at one new review per poll and one accepted attempt per rolling hour.
+`task init` installs `flock` with Homebrew when needed, fills missing Dolt identity fields from Git, creates any missing local Gas City and Beads state, then starts the supervisor and registers the city. One-shot global discovery requires the CLI-only `--all-repositories` flag; it can never be persisted for recurring discovery. Requested-review dispatch is capped at one new review per poll and one accepted attempt per rolling hour.
 
 Recurring discovery is disabled by default. `task review:watch -- --minutes 60` or `task babysit:watch -- --minutes 60` grants only that watcher an expiring lease, starts Gas City, triggers it once, and leaves the five-minute order active only until the lease expires. Starting Gas City alone does not enable either watcher.
 

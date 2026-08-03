@@ -10,7 +10,7 @@ tasks:
     cmd: task --list
 
   init:
-    desc: Install project tools, Git hooks, and local Gas City state
+    desc: Install project tools, Git hooks, and start local Gas City
     cmds:
       - task: mise
       - bun install
@@ -19,13 +19,12 @@ tasks:
       - ./scripts/preflight.sh
 
   city:init:
-    desc: Initialize missing local Gas City and Beads state
+    desc: Initialize and register local Gas City and Beads state
     cmd: ./scripts/preflight.sh
 
   city:start:
-    desc: Start the local Gas City supervisor
+    desc: Initialize and register local Gas City with its supervisor
     deps: [city:init]
-    cmd: gc start
 
   city:stop:
     desc: Stop the local Gas City supervisor
