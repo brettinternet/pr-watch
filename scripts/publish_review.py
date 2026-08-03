@@ -19,6 +19,7 @@ from review_safety import (
     direct_reviewer_requested,
     requested_reviewers_endpoint,
     stamp_session_link,
+    terminate_gate,
 )
 
 
@@ -55,17 +56,22 @@ def parse_args(argv: list[str]) -> tuple[str, str, str, str, list[str]]:
     raise SafetyError("A -- separator is required before gh pr review flags")
 
 
-def _approval_reply(value: object, thread_id: str, initial_message_id: str) -> bool:
-    """Accept only a direct human reply in the exact structured mail thread."""
+def _first_human_reply(value: object, thread_id: str, initial_message_id: str) -> str | None:
+    """Return the first direct human reply in the exact structured mail thread.
+
+    The first qualifying reply is final: a human who declines has decided, and
+    re-reading later messages would let a stale draft publish long after that
+    decision. ``None`` means nobody has replied yet, which is not a decision.
+    """
     if not isinstance(value, dict) or value.get("thread_id") != thread_id:
-        return False
+        return None
     messages = value.get("messages")
     if not isinstance(messages, list):
-        return False
+        return None
     initial_seen = False
     for message in messages:
         if not isinstance(message, dict):
-            return False
+            return None
         if message.get("id") == initial_message_id:
             initial_seen = True
             continue
@@ -75,10 +81,9 @@ def _approval_reply(value: object, thread_id: str, initial_message_id: str) -> b
             message.get("from") == "human"
             and message.get("reply_to") == initial_message_id
             and isinstance(message.get("body"), str)
-            and message["body"].strip().lower() == "approve"
         ):
-            return True
-    return False
+            return message["body"].strip()
+    return None
 
 
 def _requests_changes(flags: list[str]) -> bool:
@@ -95,7 +100,7 @@ def _requests_changes(flags: list[str]) -> bool:
     return False
 
 
-def _head_oid(canonical: str, supplied: str) -> str:
+def _head_oid(canonical: str) -> str:
     result = subprocess.run(
         ["gh", "pr", "view", canonical, "--json", "headRefOid", "--jq", ".headRefOid"],
         stdout=subprocess.PIPE,
@@ -105,17 +110,20 @@ def _head_oid(canonical: str, supplied: str) -> str:
     )
     if result.returncode or not result.stdout.strip():
         raise SafetyError(result.stderr.strip() or "Could not read current PR head")
-    current = result.stdout.strip()
-    if supplied and supplied != current:
-        raise SafetyError("Mail approval is stale: supplied PR head does not match GitHub")
-    return current
+    return result.stdout.strip()
 
 
 def _activate_gate(token: str, canonical: str, direct_reviewer: str, supplied_head: str) -> tuple[str, list[str]]:
     record = gate_record(token)
-    current_head = _head_oid(canonical, supplied_head)
+    current_head = _head_oid(canonical)
     if str(record.get("head_oid", "")) != current_head:
+        # The draft reviewed code that is no longer the head, so no later reply
+        # can ever make it publishable. GitHub — not the caller's assertion —
+        # decides staleness, so a bad --head-oid never closes a live gate.
+        terminate_gate(token, reason="head-changed")
         raise SafetyError("Mail approval is stale: PR head changed")
+    if supplied_head and supplied_head != current_head:
+        raise SafetyError("Mail approval is stale: supplied PR head does not match GitHub")
     thread_id = str(record.get("thread_id", ""))
     action = str(record.get("action", ""))
     body = str(record.get("body", ""))
@@ -138,8 +146,14 @@ def _activate_gate(token: str, canonical: str, direct_reviewer: str, supplied_he
         thread = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise SafetyError("gc mail thread returned malformed JSON") from exc
-    if not _approval_reply(thread, thread_id, str(record.get("message_id", ""))):
+    reply = _first_human_reply(thread, thread_id, str(record.get("message_id", "")))
+    if reply is None:
         raise SafetyError("No exact human approval was found in the approval thread")
+    if reply.lower() != "approve":
+        # The human decided against this exact draft. That decision is final:
+        # revising means a new draft under a new authorization.
+        terminate_gate(token, reason="declined")
+        raise SafetyError("The human declined this review draft; publication is closed")
     fresh = activate_gate_authorization(
         token,
         canonical,
@@ -150,8 +164,7 @@ def _activate_gate(token: str, canonical: str, direct_reviewer: str, supplied_he
         direct_reviewer=direct_reviewer,
     )
     consume_authorization(fresh, canonical, direct_reviewer=direct_reviewer, now=None)
-    action_flag = action
-    return fresh, [action_flag, "--body", body]
+    return fresh, [action, "--body", body]
 
 
 def main(argv: list[str]) -> int:

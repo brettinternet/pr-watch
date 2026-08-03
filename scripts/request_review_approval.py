@@ -153,7 +153,10 @@ def send_request(pr_url: str, head_oid: str, action: str, body: str, *, token: s
             f"Action: {action}\n"
             f"Body:\n{body}\n"
             f"Digest: {digest}\n\n"
-            "Reply exactly `approve` to approve this draft for posting."
+            "Reply exactly `approve` to post this draft.\n"
+            "Your first reply is final: any other reply permanently closes this\n"
+            "draft, and a new push closes it too. Either way, revising means a\n"
+            "fresh review dispatch."
         )
         try:
             result = subprocess.run(

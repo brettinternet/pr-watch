@@ -36,6 +36,11 @@ class ReviewApprovalTests(unittest.TestCase):
             env=self.environment(city),
         )
 
+    def stored(self, city: str, token: str) -> dict:
+        """Read a gate past the consumed filter that hides terminal records."""
+        path = Path(city) / ".gc/pr-watch-control/review-authorizations.json"
+        return json.loads(path.read_text(encoding="utf-8"))[token]
+
     def send_result(self) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(
             [],
@@ -220,10 +225,10 @@ class ReviewApprovalTests(unittest.TestCase):
             self.assertTrue(fresh["consumed"])
             self.assertEqual(fresh["expires_at"] - fresh["issued_at"], 4 * 3600)
 
-    def test_missing_wrong_or_rejected_mail_fails_closed_without_consuming_gate(self) -> None:
+    def test_missing_or_unreadable_mail_fails_closed_without_consuming_gate(self) -> None:
+        """Nothing that fails to prove a decision may consume the gate."""
         cases = [
             self.thread_result(sender="reviewer-codex", body="approve"),
-            self.thread_result(sender="human", body="reject"),
             subprocess.CompletedProcess(
                 [],
                 0,
@@ -254,6 +259,57 @@ class ReviewApprovalTests(unittest.TestCase):
                 self.assertEqual(run.call_count, 2)
                 self.assertFalse(review_safety.gate_record(token, env=environment)["consumed"])
 
+    def test_declined_reply_fails_closed_and_closes_the_gate(self) -> None:
+        """A human's decision is final, so the draft can never post later."""
+        with tempfile.TemporaryDirectory() as city:
+            environment = self.environment(city)
+            token = self.gate(city)
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                request_review_approval.subprocess, "run", return_value=self.send_result()
+            ):
+                self.request(token)
+            head = subprocess.CompletedProcess([], 0, f"{HEAD}\n", "")
+            thread = self.thread_result(sender="human", body="reject")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                publish_review.subprocess, "run", side_effect=[head, thread]
+            ) as run:
+                self.assertEqual(
+                    publish_review.main(
+                        ["--authorization", token, "--pr", PR, "--head-oid", HEAD, "--"]
+                    ),
+                    review_safety.SAFETY_EXIT_CODE,
+                )
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(self.stored(city, token)["terminal_reason"], "declined")
+            with self.assertRaises(review_safety.SafetyError):
+                review_safety.gate_record(token, env=environment)
+
+    def test_emergency_stop_preserves_a_declined_gate_for_forensics(self) -> None:
+        """A latched city freezes the store, so nothing closes the gate."""
+        with tempfile.TemporaryDirectory() as city:
+            environment = self.environment(city)
+            token = self.gate(city)
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                request_review_approval.subprocess, "run", return_value=self.send_result()
+            ):
+                self.request(token)
+            marker = review_safety.emergency_marker(environment)
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(json.dumps({"stopped": True}), encoding="utf-8")
+            head = subprocess.CompletedProcess([], 0, f"{HEAD}\n", "")
+            thread = self.thread_result(sender="human", body="reject")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                publish_review.subprocess, "run", side_effect=[head, thread]
+            ):
+                self.assertEqual(
+                    publish_review.main(
+                        ["--authorization", token, "--pr", PR, "--head-oid", HEAD, "--"]
+                    ),
+                    review_safety.SAFETY_EXIT_CODE,
+                )
+            self.assertNotIn("terminal_reason", self.stored(city, token))
+            self.assertFalse(review_safety.gate_record(token, env=environment)["consumed"])
+
     def test_changed_head_and_request_changes_fail_closed(self) -> None:
         with self.assertRaises(review_safety.SafetyError):
             request_review_approval.parse_draft(["--request-changes", "--body", "no"])
@@ -275,7 +331,11 @@ class ReviewApprovalTests(unittest.TestCase):
                     review_safety.SAFETY_EXIT_CODE,
                 )
             run.assert_called_once()
-            self.assertFalse(review_safety.gate_record(token, env=environment)["consumed"])
+            # The draft reviewed code that is no longer the head, so it is closed
+            # rather than left for a reply that could never make it publishable.
+            self.assertEqual(self.stored(city, token)["terminal_reason"], "head-changed")
+            with self.assertRaises(review_safety.SafetyError):
+                review_safety.gate_record(token, env=environment)
 
 
 if __name__ == "__main__":

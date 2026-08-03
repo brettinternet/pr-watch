@@ -315,6 +315,42 @@ def gate_record(token: str, *, env: Mapping[str, str] | None = None) -> dict[str
     return record
 
 
+def terminate_gate(
+    token: str,
+    *,
+    reason: str,
+    now: float | None = None,
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Close a mail gate that can never publish its draft.
+
+    Mail gates deliberately have no expiry, so a declined or head-stale gate
+    would stay outstanding forever and the approval reconciler would re-read
+    GitHub and the mail thread for it on every sweep. Consumption is also the
+    flag that stops a late ``activate_gate_authorization`` from resurrecting
+    the draft, so one write closes both paths.
+
+    Emergency stop freezes the store, so a latched city keeps the gate for
+    forensics rather than closing it.
+    """
+    current = time.time() if now is None else now
+    with safety_lock(env) as directory:
+        if emergency_active(env):
+            return
+        path = directory / "review-authorizations.json"
+        try:
+            authorizations = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            return
+        record = authorizations.get(token) if isinstance(authorizations, dict) else None
+        if not isinstance(record, dict) or record.get("consumed"):
+            return
+        record["consumed"] = True
+        record["consumed_at"] = current
+        record["terminal_reason"] = reason
+        _atomic_write(path, authorizations)
+
+
 def activate_gate_authorization(
     token: str,
     pr_url: str,

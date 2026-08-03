@@ -112,6 +112,11 @@ class ReviewApprovalReconcileTests(unittest.TestCase):
     def posted(self, commands: list[list[str]]) -> list[list[str]]:
         return [command for command in commands if command[:3] == ["gh", "pr", "review"]]
 
+    def stored_record(self, city: str, token: str) -> dict:
+        """Read a gate past the consumed filter that hides terminal records."""
+        path = review_safety.control_dir(self.environment(city)) / "review-authorizations.json"
+        return json.loads(path.read_text(encoding="utf-8"))[token]
+
     def test_approval_survives_session_retirement_and_posts_the_stored_draft(self) -> None:
         with tempfile.TemporaryDirectory() as city:
             token = self.outstanding_gate(city)
@@ -138,16 +143,52 @@ class ReviewApprovalReconcileTests(unittest.TestCase):
             self.assertEqual(len(self.posted(first)), 1)
             self.assertEqual(self.posted(second), [])
 
-    def test_unapproved_thread_is_left_outstanding_and_never_posts(self) -> None:
+    def test_declined_reply_never_posts_and_closes_the_gate(self) -> None:
+        """A human's decision is final, so the gate stops being reconciled."""
         with tempfile.TemporaryDirectory() as city:
             token = self.outstanding_gate(city)
+            environment = self.environment(city)
             code, commands = self.run_reconcile(city, self.thread(body="looks wrong, revise"))
 
             self.assertEqual(code, 0)
             self.assertEqual(self.posted(commands), [])
-            record = review_safety.gate_record(token, env=self.environment(city))
+            record = self.stored_record(city, token)
+            self.assertTrue(record["consumed"])
+            self.assertEqual(record["terminal_reason"], "declined")
             self.assertEqual(record["body"], BODY)
+            # A terminal gate is invisible to every later sweep.
+            with self.assertRaises(review_safety.SafetyError):
+                review_safety.gate_record(token, env=environment)
+            _code, later = self.run_reconcile(city, self.thread())
+            self.assertEqual(
+                [c for c in later if c[:3] == ["gc", "mail", "thread"]], []
+            )
+
+    def test_silence_leaves_the_gate_outstanding(self) -> None:
+        """No reply is not a decision, so the draft still awaits the human."""
+        with tempfile.TemporaryDirectory() as city:
+            token = self.outstanding_gate(city)
+            unanswered = json.dumps(
+                {
+                    "thread_id": "thread-1",
+                    "messages": [
+                        {
+                            "id": "message-1",
+                            "from": "reviewer-omp",
+                            "to": "human",
+                            "body": "GitHub review approval requested",
+                            "read": True,
+                        }
+                    ],
+                }
+            )
+            code, commands = self.run_reconcile(city, unanswered)
+
+            self.assertEqual(code, 0)
+            self.assertEqual(self.posted(commands), [])
+            record = review_safety.gate_record(token, env=self.environment(city))
             self.assertFalse(record.get("consumed"))
+            self.assertNotIn("terminal_reason", record)
 
     def test_reply_that_is_not_from_human_never_posts(self) -> None:
         with tempfile.TemporaryDirectory() as city:
@@ -178,9 +219,14 @@ class ReviewApprovalReconcileTests(unittest.TestCase):
 
             self.assertEqual(code, 0)
             self.assertEqual(self.posted(commands), [])
-            # The draft stays outstanding rather than posting against a new head.
-            record = review_safety.gate_record(token, env=environment)
+            # The draft is closed rather than posting against a new head, and it
+            # never reviewed the new code, so no reply can revive it.
+            record = self.stored_record(city, token)
+            self.assertTrue(record["consumed"])
+            self.assertEqual(record["terminal_reason"], "head-changed")
             self.assertEqual(record["head_oid"], HEAD)
+            with self.assertRaises(review_safety.SafetyError):
+                review_safety.gate_record(token, env=environment)
 
     def test_emergency_stop_blocks_reconciliation(self) -> None:
         with tempfile.TemporaryDirectory() as city:

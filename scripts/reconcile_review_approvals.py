@@ -98,7 +98,9 @@ def main(argv: list[str]) -> int:
             print(f"outstanding approval gate for {pr_url}")
             continue
         # A gate that is still awaiting approval is the normal case, not an
-        # error, so one unapproved or stale draft never fails the sweep.
+        # error, so one unapproved draft never fails the sweep. A declined or
+        # head-stale gate is terminated by the publish helper, which drops it
+        # from later sweeps.
         if reconcile(token, record):
             posted += 1
             print(f"published reconciled review for {pr_url}")

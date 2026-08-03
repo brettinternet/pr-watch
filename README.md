@@ -209,9 +209,9 @@ task review:once -- \
   --post-mode mail
 ```
 
-`mail` sends the exact proposed review—either a comment or an approval—to the Gas City `human` mailbox and passively parks the reviewer without a timeout. Reply `approve` in that mail thread to post the bound draft. Any other reply leaves publication blocked so the draft can be revised or rejected. Silence never posts. The default `auto` mode immediately posts the review, which may be either a comment or an approval.
+`mail` sends the exact proposed review—either a comment or an approval—to the Gas City `human` mailbox and passively parks the reviewer without a timeout. Reply `approve` in that mail thread to post the bound draft. Your first reply decides: any other reply permanently closes that draft, and a new push to the PR closes it too. Silence never posts and leaves the draft awaiting your decision. The default `auto` mode immediately posts the review, which may be either a comment or an approval.
 
-The post mode is part of the dispatch identity. Approval is bound to the PR, current head, exact review action and body, and the specific mail thread; changing the draft requires a new approval request.
+The post mode is part of the dispatch identity. Approval is bound to the PR, current head, exact review action and body, and the specific mail thread; changing the draft requires a new approval request. Because a closed draft is never retried, revising means dispatching a fresh review—add the disagreement to `--instructions` so the next review accounts for it.
 
 ### Delay reviews
 
