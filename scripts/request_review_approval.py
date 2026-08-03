@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create one human mail approval request for a mail-approved review."""
+"""Create one human approval request for a structured pull-request review."""
 
 from __future__ import annotations
 
@@ -11,118 +11,88 @@ from pathlib import Path
 from review_safety import (
     SAFETY_EXIT_CODE,
     SafetyError,
-    canonical_draft,
+    _atomic_write,
+    canonical_review,
     canonicalize_pr_url,
     control_dir,
-    draft_digest,
     emergency_active,
     gate_record,
     publication_environment,
     resolve_scope,
+    review_digest,
     safety_lock,
     stamp_session_link,
-    _atomic_write,
 )
 
 
-USAGE = "Usage: scripts/request-review-approval.sh --authorization TOKEN --pr URL --head-oid SHA [--direct-reviewer LOGIN] -- ACTION --body TEXT|--body-file PATH"
-_ACTIONS = {"--approve", "--comment"}
+USAGE = "Usage: scripts/request-review-approval.sh --authorization TOKEN --pr URL --head-oid SHA [--direct-reviewer LOGIN] --review-file PATH"
 
 
-def parse_args(argv: list[str]) -> tuple[str, str, str, str, list[str]]:
-    token = pr_url = head_oid = direct_reviewer = ""
+def parse_args(argv: list[str]) -> tuple[str, str, str, str, str]:
+    token = pr_url = head_oid = direct_reviewer = review_file = ""
+    names = {
+        "--authorization": "token",
+        "--pr": "pr_url",
+        "--head-oid": "head_oid",
+        "--direct-reviewer": "direct_reviewer",
+        "--review-file": "review_file",
+    }
     index = 0
     while index < len(argv):
         option = argv[index]
-        if option == "--":
-            return token, pr_url, head_oid, direct_reviewer, argv[index + 1 :]
-        if option.startswith("--direct-reviewer="):
-            direct_reviewer = option.split("=", 1)[1]
-            index += 1
-            continue
-        if option not in {"--authorization", "--pr", "--head-oid", "--direct-reviewer"}:
-            raise SafetyError(f"Unknown pre-separator option: {option}")
-        if index + 1 >= len(argv) or argv[index + 1] == "--":
-            raise SafetyError(f"Missing value for {option}")
+        key = names.get(option)
+        if key is None or index + 1 >= len(argv):
+            raise SafetyError(f"Unknown or incomplete approval option: {option}")
         value = argv[index + 1]
-        if option == "--authorization":
+        if not value and key != "direct_reviewer":
+            raise SafetyError(f"Missing value for {option}")
+        if key == "token":
             token = value
-        elif option == "--pr":
+        elif key == "pr_url":
             pr_url = value
-        elif option == "--head-oid":
+        elif key == "head_oid":
             head_oid = value
-        else:
+        elif key == "direct_reviewer":
             direct_reviewer = value
+        else:
+            review_file = value
         index += 2
-    raise SafetyError("A -- separator is required before review draft flags")
-
-
-def parse_draft(flags: list[str]) -> tuple[str, str]:
-    action = ""
-    body: str | None = None
-    index = 0
-    while index < len(flags):
-        option = flags[index]
-        if option in _ACTIONS:
-            if action:
-                raise SafetyError("Specify exactly one review action")
-            action = option
-            index += 1
-            continue
-        if option in {"--body", "--body-file"}:
-            if body is not None or index + 1 >= len(flags):
-                raise SafetyError("Specify exactly one of --body or --body-file")
-            if flags[index + 1].startswith("--"):
-                raise SafetyError(f"Missing value for {option}")
-            if option == "--body":
-                body = flags[index + 1]
-            else:
-                try:
-                    body = Path(flags[index + 1]).read_text(encoding="utf-8").rstrip("\n")
-                except OSError as exc:
-                    raise SafetyError(f"Review body file is not readable: {flags[index + 1]}") from exc
-            index += 2
-            continue
-        raise SafetyError(f"Unsafe review flag for human approval: {option}")
-    if not action:
-        raise SafetyError("A review action is required")
-    if body is None:
-        body = ""
-    return canonical_draft(action, body)
+    return token, pr_url, head_oid, direct_reviewer, review_file
 
 
 def _mail_identifiers(value: object) -> tuple[str, str]:
-    """Extract IDs from the JSONL/object shapes emitted by gc mail."""
-    objects: list[object] = value if isinstance(value, list) else [value]
-    nested: list[object] = []
-    for item in objects:
-        if isinstance(item, dict):
-            nested.append(item.get("message"))
-            messages = item.get("messages")
-            if isinstance(messages, list):
-                nested.extend(messages)
-    objects = nested + objects
-    for item in objects:
-        if not isinstance(item, dict):
-            continue
-        thread = next((item.get(key) for key in ("thread_id", "threadId", "thread") if item.get(key)), "")
-        message = next((item.get(key) for key in ("message_id", "messageId", "id") if item.get(key)), "")
-        if isinstance(thread, dict):
-            thread = thread.get("id", "")
-        if isinstance(message, dict):
-            message = message.get("id", "")
-        if thread or message:
-            return str(thread or message), str(message or thread)
+    if not isinstance(value, dict):
+        return "", ""
+    message = value.get("message")
+    if isinstance(message, dict):
+        thread_id = message.get("thread_id")
+        message_id = message.get("id")
+        if isinstance(thread_id, str) and isinstance(message_id, str):
+            return thread_id, message_id
     return "", ""
 
 
-def send_request(pr_url: str, head_oid: str, action: str, body: str, *, token: str, direct_reviewer: str = "") -> dict[str, str]:
-    # Stamp while the session is alive; it may retire during the approval wait.
+def _render_review(review: dict, digest: str, canonical: str, head_oid: str) -> str:
+    comments = "\n".join(
+        f"- {comment['path']}:{comment['line']} {comment['side']}: {comment['body']}"
+        for comment in review["comments"]
+    ) or "- none"
+    return (
+        "GitHub review approval requested\n"
+        f"PR: {canonical}\nHead SHA: {head_oid}\nEvent: {review['event']}\nBody:\n{review['body']}\n"
+        f"Inline comments:\n{comments}\nDigest: {digest}\n\n"
+        "Reply exactly `approve` to post this draft.\n"
+        "Your first reply is final; a new push closes this draft."
+    )
+
+
+def send_request(pr_url: str, head_oid: str, review: object, *, token: str, direct_reviewer: str = "") -> dict[str, str]:
     stamp_session_link()
     canonical = canonicalize_pr_url(pr_url)
-    if not head_oid.strip():
-        raise SafetyError("--head-oid is required")
-    digest = draft_digest(action, body)
+    review = canonical_review(review)
+    if not head_oid.strip() or review["commit_id"] != head_oid:
+        raise SafetyError("Review approval is bound to a different PR head")
+    digest = review_digest(review)
     environment = publication_environment()
     with safety_lock(environment) as directory:
         if emergency_active(environment):
@@ -139,69 +109,42 @@ def send_request(pr_url: str, head_oid: str, action: str, body: str, *, token: s
                 raise SafetyError("Global authorization conflicts with configured publication scope")
         elif resolve_scope(canonical, env=environment) != scope:
             raise SafetyError("Review authorization no longer matches configured scope")
-        if record.get("body_digest") == digest and record.get("thread_id"):
+        if record.get("review_digest") == digest and record.get("thread_id"):
             return {"thread_id": str(record["thread_id"]), "message_id": str(record.get("message_id", "")), "digest": digest, "reused": "true"}
         if record.get("thread_id"):
-            raise SafetyError(
-                "Review authorization already owns an outstanding approval draft; "
-                "issue a new authorization to request a revised draft"
-            )
-        request_body = (
-            "GitHub review approval requested\n"
-            f"PR: {canonical}\n"
-            f"Head SHA: {head_oid}\n"
-            f"Action: {action}\n"
-            f"Body:\n{body}\n"
-            f"Digest: {digest}\n\n"
-            "Reply exactly `approve` to post this draft.\n"
-            "Your first reply is final: any other reply permanently closes this\n"
-            "draft, and a new push closes it too. Either way, revising means a\n"
-            "fresh review dispatch."
+            raise SafetyError("Review authorization already owns an outstanding approval draft; issue a new authorization to request a revised draft")
+        result = subprocess.run(
+            ["gc", "mail", "send", "human", "--json", "--subject", f"Approve PR review: {canonical}", "--message", _render_review(review, digest, canonical, head_oid)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
         )
-        try:
-            result = subprocess.run(
-                [
-                    "gc",
-                    "mail",
-                    "send",
-                    "human",
-                    "--json",
-                    "--subject",
-                    f"Approve PR review: {canonical}",
-                    "--message",
-                    request_body,
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                check=False,
-            )
-        except OSError as exc:
-            raise SafetyError(str(exc)) from exc
         if result.returncode:
             raise SafetyError(result.stderr.strip() or "Could not send human approval request")
         try:
-            parsed = json.loads(result.stdout)
+            thread_id, message_id = _mail_identifiers(json.loads(result.stdout))
         except json.JSONDecodeError as exc:
             raise SafetyError("gc mail returned malformed JSON") from exc
-        thread_id, message_id = _mail_identifiers(parsed)
         if not thread_id:
             raise SafetyError("gc mail response did not include a thread or message id")
         path = directory / "review-authorizations.json"
         authorizations = json.loads(path.read_text(encoding="utf-8"))
-        record = authorizations[token]
-        record.update({"action": action, "body": body, "body_digest": digest, "thread_id": thread_id, "message_id": message_id})
+        authorizations[token].update({"review": review, "review_digest": digest, "thread_id": thread_id, "message_id": message_id})
         _atomic_write(path, authorizations)
         return {"thread_id": thread_id, "message_id": message_id, "digest": digest, "reused": "false"}
 
 
 def main(argv: list[str]) -> int:
     try:
-        token, pr_url, head_oid, direct_reviewer, flags = parse_args(argv)
-        if not token or not pr_url:
-            raise SafetyError("Both --authorization and --pr are required")
-        action, body = parse_draft(flags)
-        result = send_request(pr_url, head_oid, action, body, token=token, direct_reviewer=direct_reviewer)
+        token, pr_url, head_oid, direct_reviewer, review_file = parse_args(argv)
+        if not token or not pr_url or not review_file:
+            raise SafetyError("Authorization, PR, and review file are required")
+        try:
+            review = json.loads(Path(review_file).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SafetyError(f"Review file is not readable JSON: {review_file}") from exc
+        result = send_request(pr_url, head_oid, review, token=token, direct_reviewer=direct_reviewer)
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
         return 0
     except SafetyError as exc:

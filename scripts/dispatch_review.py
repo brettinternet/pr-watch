@@ -79,6 +79,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "provider": env_or("PR_WATCH_PROVIDER", "codex"),
         "target": os.environ.get("PR_WATCH_TARGET", ""),
         "post_mode": env_or("PR_WATCH_REVIEW_POST_MODE", "auto"),
+        "inline_comments": env_or("PR_WATCH_REVIEW_INLINE_COMMENTS", "true"),
         "state_dir": env_or(
             "PR_WATCH_STATE_DIR",
             os.path.join(os.environ.get("GC_CITY") or working_dir, ".pr-watch", "review-requests"),
@@ -285,6 +286,8 @@ def main(argv: list[str]) -> int:
     post_mode = values["post_mode"]
     if post_mode not in {"auto", "mail"}:
         return fail("Unsupported post mode: expected auto or mail.")
+    if values["inline_comments"] not in {"true", "false"}:
+        return fail("PR_WATCH_REVIEW_INLINE_COMMENTS must be true or false.")
 
     state_dir_arg = values["state_dir"]
     state_dir = Path(state_dir_arg)
@@ -302,6 +305,8 @@ def main(argv: list[str]) -> int:
         + target.encode()
         + b"\0"
         + post_mode.encode()
+        + b"\0"
+        + values["inline_comments"].encode()
     ).hexdigest()
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -319,8 +324,8 @@ def main(argv: list[str]) -> int:
                 head_oid = head.stdout.rstrip("\n")
         except OSError:
             pass
-    if post_mode == "mail" and not head_oid:
-        return fail("Mail-approved publication requires a PR head OID (--head-oid or a successful gh pr view).")
+    if not head_oid:
+        return fail("Review publication requires a PR head OID (--head-oid or a successful gh pr view).")
 
     try:
         review_authorization = reserve_dispatch_and_issue_authorization(
@@ -360,6 +365,8 @@ def main(argv: list[str]) -> int:
         f"head_oid={head_oid}",
         "--var",
         f"post_mode={post_mode}",
+        "--var",
+        f"inline_comments={values['inline_comments']}",
     ]
     try:
         dispatch = subprocess.run(

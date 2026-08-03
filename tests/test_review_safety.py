@@ -39,6 +39,26 @@ class ReviewSafetyTests(unittest.TestCase):
             with self.assertRaises(review_safety.SafetyError):
                 review_safety.resolve_scope(CANONICAL, all_repositories=True, env=self.env(city, PR_WATCH_USER="acme"))
 
+    def test_canonical_review_sorts_comments_and_binds_every_anchor(self) -> None:
+        review = {
+            "event": "COMMENT",
+            "body": "Inline findings.\n",
+            "commit_id": "head-seven",
+            "comments": [
+                {"path": "z.py", "line": 9, "side": "RIGHT", "body": "Second\n"},
+                {"path": "a.py", "line": 3, "side": "LEFT", "body": "First"},
+            ],
+        }
+        canonical = review_safety.canonical_review(review)
+        self.assertEqual(canonical["body"], "Inline findings.")
+        self.assertEqual(canonical["comments"][0]["path"], "a.py")
+        self.assertNotEqual(
+            review_safety.review_digest(canonical),
+            review_safety.review_digest({**canonical, "comments": [{**canonical["comments"][0], "line": 4}, canonical["comments"][1]]}),
+        )
+        with self.assertRaises(review_safety.SafetyError):
+            review_safety.canonical_review({**review, "comments": [{"path": "../escape.py", "line": 1, "side": "RIGHT", "body": "No"}]})
+
     def test_emergency_and_rate_window_boundaries(self) -> None:
         with tempfile.TemporaryDirectory() as city:
             environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
@@ -112,87 +132,69 @@ class ReviewSafetyTests(unittest.TestCase):
             with self.assertRaises(review_safety.SafetyError):
                 review_safety.consume_authorization(token, CANONICAL, now=101, env=inherited)
 
-    def test_publish_forwards_flags_without_real_gh(self) -> None:
-        with tempfile.TemporaryDirectory() as city:
-            environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
-            token = review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", now=100, env=environment)
-            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(review_safety.time, "time", return_value=101), mock.patch.object(publish_review.subprocess, "run") as run:
-                run.return_value.returncode = 0
-                self.assertEqual(publish_review.main(["--authorization", token, "--pr", PR, "--", "--comment", "hello"]), 0)
-                run.assert_called_once_with(["gh", "pr", "review", CANONICAL, "--comment", "hello"], check=False)
-            with self.assertRaises(review_safety.SafetyError):
-                publish_review.parse_args(["--bad", "x", "--"])
-
-    def test_publish_rejects_request_changes_without_consuming_authorization(self) -> None:
-        for flag in ("--request-changes", "-r"):
-            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as city:
-                environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
-                token = review_safety.reserve_dispatch_and_issue_authorization(
-                    CANONICAL, "repository:acme/widgets", now=100, env=environment
-                )
-                with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
-                    publish_review.subprocess, "run"
-                ) as run:
-                    self.assertEqual(
-                        publish_review.main(
-                            ["--authorization", token, "--pr", PR, "--", flag, "--body", "no"]
-                        ),
-                        review_safety.SAFETY_EXIT_CODE,
-                    )
-                run.assert_not_called()
-                self.assertFalse(review_safety.read_authorization(token, env=environment)["consumed"])
-
-    def test_publish_allows_request_changes_text_as_a_body_value(self) -> None:
+    def test_publish_posts_head_pinned_inline_review_file(self) -> None:
         with tempfile.TemporaryDirectory() as city:
             environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
             token = review_safety.reserve_dispatch_and_issue_authorization(
-                CANONICAL, "repository:acme/widgets", now=100, env=environment
+                CANONICAL, "repository:acme/widgets", head_oid="head-seven", now=100, env=environment
             )
-            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
-                review_safety.time, "time", return_value=101
-            ), mock.patch.object(publish_review.subprocess, "run") as run:
-                run.return_value.returncode = 0
-                self.assertEqual(
-                    publish_review.main(
-                        [
-                            "--authorization",
-                            token,
-                            "--pr",
-                            PR,
-                            "--",
-                            "--comment",
-                            "--body",
-                            "-r",
-                        ]
-                    ),
-                    0,
-                )
-            run.assert_called_once_with(
-                ["gh", "pr", "review", CANONICAL, "--comment", "--body", "-r"], check=False
-            )
+            draft = Path(city) / "review.json"
+            draft.write_text(json.dumps({"event": "COMMENT", "body": "Inline findings.", "commit_id": "head-seven", "comments": [{"path": "src/auth.py", "line": 42, "side": "RIGHT", "body": "Could this preserve the authorization boundary?"}]}))
+            head = subprocess.CompletedProcess([], 0, '{"headRefOid":"head-seven","state":"OPEN"}', "")
+            posted = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(review_safety.time, "time", return_value=101), mock.patch.object(publish_review.subprocess, "run", side_effect=[head, posted]) as run:
+                self.assertEqual(publish_review.main(["--authorization", token, "--pr", PR, "--review-file", str(draft)]), 0)
+            self.assertEqual(run.call_args_list[1].args[0], ["gh", "api", "--method", "POST", "repos/acme/widgets/pulls/7/reviews", "--input", "-"])
+            self.assertEqual(json.loads(run.call_args_list[1].kwargs["input"])["comments"][0]["path"], "src/auth.py")
 
-    def test_publish_rejects_unknown_or_legacy_stored_post_mode(self) -> None:
-        for post_mode in ("human_gate", "unknown", None):
-            with self.subTest(post_mode=post_mode), tempfile.TemporaryDirectory() as city:
-                environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
-                token = review_safety.reserve_dispatch_and_issue_authorization(
-                    CANONICAL, "repository:acme/widgets", now=100, env=environment
-                )
-                auth_file = Path(city) / ".gc/pr-watch-control/review-authorizations.json"
-                records = json.loads(auth_file.read_text())
-                records[token]["post_mode"] = post_mode
-                auth_file.write_text(json.dumps(records))
-                with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
-                    publish_review.subprocess, "run"
-                ) as run:
-                    self.assertEqual(
-                        publish_review.main(
-                            ["--authorization", token, "--pr", PR, "--", "--comment"]
-                        ),
-                        review_safety.SAFETY_EXIT_CODE,
-                    )
-                run.assert_not_called()
-                self.assertFalse(review_safety.read_authorization(token, env=environment)["consumed"])
+    def test_publish_rechecks_direct_reviewer_for_review_file(self) -> None:
+        with tempfile.TemporaryDirectory() as city:
+            environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
+            token = review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", direct_reviewer="brett", head_oid="head-seven", now=100, env=environment)
+            draft = Path(city) / "review.json"
+            draft.write_text(json.dumps({"event": "COMMENT", "body": "Inline findings.", "commit_id": "head-seven", "comments": []}))
+            requested = subprocess.CompletedProcess([], 0, '{"users":[{"login":"brett"}],"teams":[]}', "")
+            head = subprocess.CompletedProcess([], 0, '{"headRefOid":"head-seven","state":"OPEN"}', "")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(review_safety.time, "time", return_value=101), mock.patch.object(publish_review.subprocess, "run", side_effect=[requested, head, subprocess.CompletedProcess([], 0, "", "")]) as run:
+                self.assertEqual(publish_review.main(["--authorization", token, "--pr", PR, "--direct-reviewer", "brett", "--review-file", str(draft)]), 0)
+            self.assertEqual(run.call_args_list[0].args[0], ["gh", "api", "repos/acme/widgets/pulls/7/requested_reviewers"])
+
+    def test_publish_rejects_removed_direct_reviewer_for_review_file(self) -> None:
+        with tempfile.TemporaryDirectory() as city:
+            environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
+            token = review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", direct_reviewer="brett", head_oid="head-seven", now=100, env=environment)
+            draft = Path(city) / "review.json"
+            draft.write_text(json.dumps({"event": "COMMENT", "body": "Inline findings.", "commit_id": "head-seven", "comments": []}))
+            removed = subprocess.CompletedProcess([], 0, '{"users":[],"teams":[]}', "")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(publish_review.subprocess, "run", return_value=removed) as run:
+                self.assertEqual(publish_review.main(["--authorization", token, "--pr", PR, "--direct-reviewer", "brett", "--review-file", str(draft)]), review_safety.SAFETY_EXIT_CODE)
+            run.assert_called_once()
+
+    def test_publish_rejects_request_changes_review_file_without_consuming_authorization(self) -> None:
+        with tempfile.TemporaryDirectory() as city:
+            environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
+            token = review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", head_oid="head-seven", now=100, env=environment)
+            draft = Path(city) / "review.json"
+            draft.write_text(json.dumps({"event": "REQUEST_CHANGES", "body": "no", "commit_id": "head-seven", "comments": []}))
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(publish_review.subprocess, "run") as run:
+                self.assertEqual(publish_review.main(["--authorization", token, "--pr", PR, "--review-file", str(draft)]), review_safety.SAFETY_EXIT_CODE)
+            run.assert_not_called()
+            self.assertFalse(review_safety.read_authorization(token, env=environment)["consumed"])
+
+
+    def test_publish_rejects_unknown_stored_post_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as city:
+            environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
+            token = review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", head_oid="head-seven", now=100, env=environment)
+            auth_file = Path(city) / ".gc/pr-watch-control/review-authorizations.json"
+            records = json.loads(auth_file.read_text())
+            records[token]["post_mode"] = "unknown"
+            auth_file.write_text(json.dumps(records))
+            draft = Path(city) / "review.json"
+            draft.write_text(json.dumps({"event": "COMMENT", "body": "Inline findings.", "commit_id": "head-seven", "comments": []}))
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(publish_review.subprocess, "run") as run:
+                self.assertEqual(publish_review.main(["--authorization", token, "--pr", PR, "--review-file", str(draft)]), review_safety.SAFETY_EXIT_CODE)
+            run.assert_not_called()
 
     def test_authorization_binds_direct_reviewer(self) -> None:
         with tempfile.TemporaryDirectory() as city:
@@ -209,84 +211,7 @@ class ReviewSafetyTests(unittest.TestCase):
                     token, CANONICAL, direct_reviewer="someone-else", now=101, env=environment
                 )
 
-    def test_publish_rechecks_bound_direct_reviewer(self) -> None:
-        with tempfile.TemporaryDirectory() as city:
-            environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
-            token = review_safety.reserve_dispatch_and_issue_authorization(
-                CANONICAL,
-                "repository:acme/widgets",
-                direct_reviewer="brett",
-                now=100,
-                env=environment,
-            )
-            api_result = subprocess.CompletedProcess(
-                [], 0, '{"users":[{"login":"Brett"}],"teams":[]}', ""
-            )
-            review_result = subprocess.CompletedProcess([], 0, "", "")
-            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
-                review_safety.time, "time", return_value=101
-            ), mock.patch.object(
-                publish_review.subprocess, "run", side_effect=[api_result, review_result]
-            ) as run:
-                self.assertEqual(
-                    publish_review.main(
-                        [
-                            "--authorization",
-                            token,
-                            "--pr",
-                            PR,
-                            "--direct-reviewer",
-                            "brett",
-                            "--",
-                            "--comment",
-                            "hello",
-                        ]
-                    ),
-                    0,
-                )
-            self.assertEqual(run.call_count, 2)
-            self.assertEqual(
-                run.call_args_list[0].args[0],
-                ["gh", "api", "repos/acme/widgets/pulls/7/requested_reviewers"],
-            )
-            self.assertEqual(
-                run.call_args_list[1].args[0],
-                ["gh", "pr", "review", CANONICAL, "--comment", "hello"],
-            )
 
-    def test_publish_rejects_removed_direct_request(self) -> None:
-        with tempfile.TemporaryDirectory() as city:
-            environment = self.env(city, PR_WATCH_REPOSITORY="acme/widgets")
-            token = review_safety.reserve_dispatch_and_issue_authorization(
-                CANONICAL,
-                "repository:acme/widgets",
-                direct_reviewer="brett",
-                now=100,
-                env=environment,
-            )
-            api_result = subprocess.CompletedProcess(
-                [], 0, '{"users":[],"teams":[{"slug":"developers"}]}', ""
-            )
-            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
-                review_safety.time, "time", return_value=101
-            ), mock.patch.object(publish_review.subprocess, "run", return_value=api_result) as run:
-                self.assertEqual(
-                    publish_review.main(
-                        [
-                            "--authorization",
-                            token,
-                            "--pr",
-                            PR,
-                            "--direct-reviewer",
-                            "brett",
-                            "--",
-                            "--comment",
-                            "hello",
-                        ]
-                    ),
-                    review_safety.SAFETY_EXIT_CODE,
-                )
-            run.assert_called_once()
 
 
 if __name__ == "__main__":

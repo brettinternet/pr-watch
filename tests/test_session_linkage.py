@@ -81,7 +81,7 @@ class SessionLinkageTests(unittest.TestCase):
         with mock.patch.object(request_review_approval, "stamp_session_link") as stamp:
             with self.assertRaises(review_safety.SafetyError):
                 # A blank head fails after the stamp, proving the stamp is first.
-                request_review_approval.send_request("", "", "--comment", "b", token="t")
+                request_review_approval.send_request("", "", {}, token="t")
         stamp.assert_called_once_with()
 
     def test_publication_stamps_the_session_link_in_auto_mode(self) -> None:

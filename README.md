@@ -211,7 +211,7 @@ task review:once -- \
 
 `mail` sends the exact proposed review—either a comment or an approval—to the Gas City `human` mailbox and passively parks the reviewer without a timeout. Reply `approve` in that mail thread to post the bound draft. Your first reply decides: any other reply permanently closes that draft. A new push, or closing or merging the PR, closes it too. Silence never posts and leaves the draft awaiting your decision for as long as the PR stays open on that head. The default `auto` mode immediately posts the review, which may be either a comment or an approval.
 
-The post mode is part of the dispatch identity. Approval is bound to the PR, current head, exact review action and body, and the specific mail thread; changing the draft requires a new approval request. Because a closed draft is never retried, revising means dispatching a fresh review—add the disagreement to `--instructions` so the next review accounts for it.
+The post mode is part of the dispatch identity. Approval is bound to the PR, current head, complete canonical review payload (including every inline anchor and comment), and the specific mail thread; changing the draft requires a new approval request. Because a closed draft is never retried, revising means dispatching a fresh review—add the disagreement to `--instructions` so the next review accounts for it.
 
 ### Delay reviews
 
@@ -443,6 +443,7 @@ CLI flags override their matching environment variables; repeatable blocklist fl
 | `PR_WATCH_PROVIDER`                | `codex`, `claude`, or `omp`.                                       | `codex`                                               |
 | `PR_WATCH_TARGET`                  | Override the provider's `reviewer-PROVIDER` agent.                 | Provider reviewer                                     |
 | `PR_WATCH_REVIEW_POST_MODE`        | Review publication policy: `auto` or `mail`.                       | `auto`                                                |
+| `PR_WATCH_REVIEW_INLINE_COMMENTS`  | Publish anchorable findings inline; `false` uses the body only.    | `true`                                                |
 | `PR_WATCH_BABYSIT_REVIEWER`        | Exact reviewer to request and await; empty skips that phase.       | —                                                     |
 | `PR_WATCH_BABYSIT_SEARCH_QUERY`    | Additional owned-PR GitHub search qualifiers.                      | —                                                     |
 | `PR_WATCH_BABYSIT_INSTRUCTIONS`    | Additional babysitting criteria.                                   | CI and valid review feedback                          |

@@ -27,6 +27,10 @@ default = ""
 description = "Directly requested GitHub user required at publication time"
 default = ""
 
+[vars.inline_comments]
+description = "Whether anchorable findings must be inline"
+default = "true"
+
 [vars.review_instructions]
 description = "Additional review criteria supplied by the watcher caller"
 default = "Review for correctness, security, regressions, and missing tests."
@@ -47,42 +51,35 @@ default = ".pr-watch/review-requests"
 id = "review"
 title = "Review {{pr_url}}"
 description = """
-Review {{pr_url}} and publish the review on GitHub.
+Review {{pr_url}} and publish one structured GitHub review.
 
-Publication is authorized only through:
-`$GC_CITY/scripts/publish-review.sh --authorization {{review_authorization}} --pr {{pr_url}} --direct-reviewer={{direct_reviewer}} -- [gh pr review flags]`.
-Never invoke `gh pr review` directly.
+Write a UTF-8 JSON review file with exactly `event`, `body`, `commit_id`, and
+`comments`. `event` is `APPROVE` or `COMMENT`; `commit_id` is exactly
+`{{head_oid}}`; each comment has `path`, `line`, `side`, and `body`.
+Never request changes. Inline comments enabled: {{inline_comments}}. When true,
+put every anchorable finding in `comments`; use the body only for unanchorable
+findings or `Inline findings.`. When false, use an empty comments array.
 
-Publication mode: {{post_mode}}
-Authorization head SHA: {{head_oid}}
-In `mail` mode, first resolve the review action and body into one draft,
-then invoke `$GC_CITY/scripts/request-review-approval.sh --authorization
-{{review_authorization}} --pr {{pr_url}} --head-oid {{head_oid}}
---direct-reviewer={{direct_reviewer}} -- --<action> --body <draft>` (use
-`--body-file` only while drafting). Send exactly one
-approval mail for an identical digest. Park with the canonical passive wait:
-`gc session wait --sleep --on-beads "$GC_BEAD_ID"`; after resuming inspect the
-mail thread. Only an exact reply from `human` whose trimmed body is
-case-insensitive `approve` permits the publish helper. A reject, revise, or
-silence never posts; revise by creating a new draft/request. In `auto` mode,
-publish immediately with the supplied authorization.
+Auto publication only uses:
+`$GC_CITY/scripts/publish-review.sh --authorization {{review_authorization}} --pr {{pr_url}} --review-file REVIEW.json`.
+When a direct reviewer is required, add `--direct-reviewer {{direct_reviewer}}`;
+otherwise omit that flag. Never invoke raw `gh` write commands.
 
-Requested reviewer provider: {{provider}}
+In mail mode, request approval exactly once with:
+`$GC_CITY/scripts/request-review-approval.sh --authorization {{review_authorization}} --pr {{pr_url}} --head-oid {{head_oid}} --review-file REVIEW.json`.
+When a direct reviewer is required, add `--direct-reviewer {{direct_reviewer}}`; otherwise omit it.
+Park with `gc session wait --sleep --on-beads "$GC_BEAD_ID"`. After an exact
+`approve` reply from `human`, call `$GC_CITY/scripts/publish-review.sh --authorization
+{{review_authorization}} --pr {{pr_url}}` without a review file. When a direct
+reviewer is required, add `--direct-reviewer {{direct_reviewer}}`; otherwise omit it.
+It publishes only the bound stored draft. Reject, revise, or silence never post.
+
+After posting, run `$GC_CITY/scripts/notify.sh --event reviewed --pr {{pr_url}}
+--state-dir {{state_dir}}`; add `--hook {{notification_hook}}` only when the
+hook is non-empty. Then run `gc bd update "$GC_BEAD_ID" --set-metadata
+gc.work_outcome=shipped` and `gc bd close "$GC_BEAD_ID" --reason "Review
+published"`. Do not close the bead if publication or notification failed.
 
 Additional review criteria:
 {{review_instructions}}
-
-After posting the review, use the notification helper at
-`$GC_CITY/scripts/notify.sh` with the `reviewed` event and `--state-dir
-{{state_dir}}`. The notification-hook
-value below is data, not shell code; pass it as one argument to the helper and
-never execute it directly.
-
-After that notification succeeds, record this completed review by running:
-`gc bd update "$GC_BEAD_ID" --set-metadata gc.work_outcome=shipped`
-followed by:
-`gc bd close "$GC_BEAD_ID" --reason "Review published"`.
-Do not close the bead if publication or notification failed.
-
-Notification hook: {{notification_hook}}
 """

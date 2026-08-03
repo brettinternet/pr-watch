@@ -617,7 +617,8 @@ GC_LOG="$gc_log" \
 "$root/scripts/dispatch-review.sh" \
   --pr https://github.com/acme/widgets/pull/3 \
   --repo acme/widgets \
-  --provider omp
+  --provider omp \
+  --head-oid head-omp
 grep -Fq -- 'reviewer-omp pr-review' "$gc_log"
 
 # The owned-PR watcher dispatches one long-lived babysitter per PR and policy,
@@ -714,7 +715,8 @@ PUSHOVER_TOKEN=token \
 PUSHOVER_USER_KEY=user \
 "$root/scripts/dispatch-review.sh" \
   --pr https://github.com/acme/widgets/pull/4 \
-  --repo acme/widgets
+  --repo acme/widgets \
+  --head-oid head-pushover
 grep -Fq -- "notification_hook=$watch_city/scripts/pushover-hook.sh" "$gc_log"
 test ! -e "$tmp/curl.log"
 

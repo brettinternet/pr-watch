@@ -50,7 +50,7 @@ def outstanding_gates(env: Mapping[str, str] | None = None) -> list[tuple[str, d
         if record.get("consumed"):
             continue
         # A gate awaiting its first draft has no approval to reconcile yet.
-        if not record.get("thread_id") or not record.get("action"):
+        if not record.get("thread_id") or not record.get("review"):
             continue
         gates.append((str(token), record))
     return gates
@@ -65,12 +65,10 @@ def reconcile(token: str, record: Mapping[str, Any]) -> bool:
         str(record.get("pr_url", "")),
         "--head-oid",
         str(record.get("head_oid", "")),
-        f"--direct-reviewer={record.get('direct_reviewer', '')}",
-        "--",
-        str(record.get("action", "")),
-        "--body",
-        str(record.get("body", "")),
     ]
+    direct_reviewer = str(record.get("direct_reviewer", ""))
+    if direct_reviewer:
+        argv.extend(["--direct-reviewer", direct_reviewer])
     return publish_review.main(argv) == 0
 
 
