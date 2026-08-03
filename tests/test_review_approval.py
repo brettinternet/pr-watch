@@ -157,6 +157,7 @@ class ReviewApprovalTests(unittest.TestCase):
             ["--authorization", "token", "--pr", PR, "--head-oid", HEAD, "--direct-reviewer=", "--"]
         )
         self.assertEqual(parsed[3], "")
+
         with tempfile.TemporaryDirectory() as city:
             environment = self.environment(city)
             token = review_safety.reserve_dispatch_and_issue_authorization(
@@ -180,6 +181,13 @@ class ReviewApprovalTests(unittest.TestCase):
                     direct_reviewer="brett",
                 )
             self.assertEqual(result["thread_id"], "thread-1")
+    def test_formula_closes_review_bead_after_notification(self) -> None:
+        formula = (ROOT / "formulas/pr-review.toml").read_text(encoding="utf-8")
+        notification = formula.index("After posting the review, use the notification helper")
+        outcome = formula.index('gc bd update "$GC_BEAD_ID" --set-metadata gc.work_outcome=shipped')
+        closure = formula.index('gc bd close "$GC_BEAD_ID" --reason "Review published"')
+        self.assertLess(notification, outcome)
+        self.assertLess(outcome, closure)
 
     def test_exact_human_approval_posts_the_stored_draft_once(self) -> None:
         with tempfile.TemporaryDirectory() as city:

@@ -78,5 +78,11 @@ After posting the review, use the notification helper at
 value below is data, not shell code; pass it as one argument to the helper and
 never execute it directly.
 
+After that notification succeeds, record this completed review by running:
+`gc bd update "$GC_BEAD_ID" --set-metadata gc.work_outcome=shipped`
+followed by:
+`gc bd close "$GC_BEAD_ID" --reason "Review published"`.
+Do not close the bead if publication or notification failed.
+
 Notification hook: {{notification_hook}}
 """

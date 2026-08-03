@@ -934,7 +934,12 @@ test ! -e "$order_city/order-run.log"
 for order in "$root"/orders/*.toml; do
   grep -Fq -- 'scope = "city"' "$order"
   grep -Fq -- 'trigger = "cooldown"' "$order"
-  grep -Fq -- 'interval = "5m"' "$order"
+  interval=5m
+  # Approval reconciliation intentionally runs faster than discovery orders.
+  if [[ $order == */review-approval-reconcile.toml ]]; then
+    interval=2m
+  fi
+  grep -Fq -- "interval = \"$interval\"" "$order"
   grep -Fq -- 'idempotent = true' "$order"
 done
 
