@@ -450,6 +450,10 @@ def main(argv: list[str]) -> int:
         "workflow_id": workflow_id,
         "dashboard_url": dashboard_url,
         "gc_result": gc_json,
+        "direct_reviewer": values["direct_reviewer"].lower(),
+        "authorization_digest": hashlib.sha256(review_authorization.encode()).hexdigest(),
+        "state_dir": str(state_dir.resolve()),
+        "notification_hook": hook,
     }
     append_jsonl(state_dir / "dispatches.jsonl", record)
     append_jsonl(state_dir / "events.jsonl", record)

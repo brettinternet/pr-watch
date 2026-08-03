@@ -869,6 +869,15 @@ PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" GC_LOG="$tmp/failure-watch-gc.log" "
 test "$(grep -Fc -- 'sling --json' "$tmp/failure-watch-gc.log")" -eq 2
 PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" "$root/scripts/notify.sh" --event reviewed --pr https://github.com/acme/widgets/pull/5 --state-dir "$tmp/reviewed-state"
 grep -Fq -- '"event":"reviewed"' "$tmp/reviewed-state/events.jsonl"
+cat >"$tmp/reviewed-hook" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$PR_WATCH_EVENT" >>"$HOOK_LOG"
+EOF
+chmod +x "$tmp/reviewed-hook"
+PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" HOOK_LOG="$tmp/reviewed-hook.log" "$root/scripts/notify.sh" --event reviewed --pr https://github.com/acme/widgets/pull/6 --head-oid head-6 --state-dir "$tmp/reviewed-dedup-state" --hook "$tmp/reviewed-hook"
+PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" HOOK_LOG="$tmp/reviewed-hook.log" "$root/scripts/notify.sh" --event reviewed --pr https://github.com/acme/widgets/pull/6 --head-oid head-6 --state-dir "$tmp/reviewed-dedup-state" --hook "$tmp/reviewed-hook"
+test "$(grep -Fc -- reviewed "$tmp/reviewed-hook.log")" -eq 1
+test "$(grep -Fc -- '"event":"reviewed"' "$tmp/reviewed-dedup-state/events.jsonl")" -eq 1
 for reviewer_prompt in "$root"/agents/reviewer-*/prompt.template.md; do
   grep -Fq -- 'always run `$GC_CITY/scripts/notify.sh --event reviewed --pr <url> --state-dir <state_dir>`' "$reviewer_prompt"
 done
@@ -937,7 +946,7 @@ for order in "$root"/orders/*.toml; do
   grep -Fq -- 'trigger = "cooldown"' "$order"
   interval=5m
   # Approval reconciliation intentionally runs faster than discovery orders.
-  if [[ $order == */review-approval-reconcile.toml ]]; then
+  if [[ $order == */review-approval-reconcile.toml || $order == */review-completion-reconcile.toml ]]; then
     interval=2m
   fi
   grep -Fq -- "interval = \"$interval\"" "$order"
