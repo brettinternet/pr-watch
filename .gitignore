@@ -1,5 +1,6 @@
 # Tasks
 /Taskfile.yaml
+/*.html
 
 # Gas City
 .gc/
