@@ -52,15 +52,94 @@ if [[ $event == reviewed || $event == babysit-ready || $event == babysit-blocked
   if [[ -z $head_oid ]] && command -v gh >/dev/null 2>&1; then
     head_oid=$(gh pr view "$pr_url" --json headRefOid --jq .headRefOid 2>/dev/null || true)
   fi
-  timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  event_record=$(jq -cn --arg timestamp "$timestamp" --arg event "$event" --arg pr_url "$pr_url" \
-    --arg head_oid "$head_oid" '{timestamp:$timestamp,event:$event,pr_url:$pr_url,head_oid:$head_oid}')
-  printf '%s\n' "$event_record" >> "$state_dir/events.jsonl"
-fi
-if [[ $event == reviewed ]] && command -v gc >/dev/null 2>&1; then
-  gc event emit "review.$event" --subject "$pr_url" --payload "$event_record" >/dev/null 2>&1 || true
-elif [[ $event == babysit-ready || $event == babysit-blocked ]] && command -v gc >/dev/null 2>&1; then
-  gc event emit "babysit.${event#babysit-}" --subject "$pr_url" --payload "$event_record" >/dev/null 2>&1 || true
+  event_record=$(python3 - "$state_dir/events.jsonl" "$event" "$pr_url" "$head_oid" <<'PY'
+import fcntl
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+path = Path(sys.argv[1])
+event, pr_url, head_oid = sys.argv[2:]
+lock_path = path.with_suffix(path.suffix + ".lock")
+with lock_path.open("a+", encoding="utf-8") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if (
+                isinstance(record, dict)
+                and record.get("event") == event
+                and record.get("pr_url") == pr_url
+                and record.get("head_oid") == head_oid
+                and record.get("notification") == "succeeded"
+            ):
+                print("existing")
+                raise SystemExit
+    print(json.dumps({
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "event": event,
+        "pr_url": pr_url,
+        "head_oid": head_oid,
+        "notification": "succeeded",
+    }, separators=(",", ":")))
+PY
+)
+  if [[ $event_record == existing ]]; then
+    exit 0
+  fi
+  if [[ -n $hook ]]; then
+    if [[ ! -x $hook ]]; then
+      printf 'Notification hook is not executable: %s\n' "$hook" >&2
+      exit 2
+    fi
+    export PR_WATCH_EVENT=$event
+    export PR_WATCH_PR_URL=$pr_url
+    "$hook"
+  fi
+  append_result=$(python3 - "$state_dir/events.jsonl" "$event_record" <<'PY'
+import fcntl
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+record = json.loads(sys.argv[2])
+lock_path = path.with_suffix(path.suffix + ".lock")
+with lock_path.open("a+", encoding="utf-8") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                existing = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if (
+                isinstance(existing, dict)
+                and existing.get("event") == record["event"]
+                and existing.get("pr_url") == record["pr_url"]
+                and existing.get("head_oid") == record["head_oid"]
+                and existing.get("notification") == "succeeded"
+            ):
+                print("existing")
+                raise SystemExit
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record, separators=(",", ":")) + "\n")
+    print("appended")
+PY
+)
+  if [[ $append_result == existing ]]; then
+    exit 0
+  fi
+  if [[ $event == reviewed ]] && command -v gc >/dev/null 2>&1; then
+    gc event emit "review.$event" --subject "$pr_url" --payload "$event_record" >/dev/null 2>&1 || true
+  elif [[ $event == babysit-ready || $event == babysit-blocked ]] && command -v gc >/dev/null 2>&1; then
+    gc event emit "babysit.${event#babysit-}" --subject "$pr_url" --payload "$event_record" >/dev/null 2>&1 || true
+  fi
+  exit 0
 fi
 
 if [[ -z $hook ]]; then

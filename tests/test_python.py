@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import contextlib
 import io
 import json
@@ -113,6 +114,45 @@ class DispatchReviewTests(unittest.TestCase):
         for raw, expected in cases:
             with self.subTest(raw=raw):
                 self.assertEqual(dispatch_review.value_as_raw_text(raw), expected)
+
+    def test_successful_dispatch_records_completion_identity(self) -> None:
+        def fake_run(command, *args, **kwargs):  # type: ignore[no-untyped-def]
+            if command[:2] == ["gc", "sling"]:
+                return subprocess.CompletedProcess(
+                    command, 0, '{"ok":true,"success":true,"workflow_id":"workflow-1"}', ""
+                )
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
+            os.environ, {"GC_CITY": directory}, clear=True
+        ), mock.patch("dispatch_review.compose_instructions", side_effect=lambda text, _voice: text), mock.patch(
+            "dispatch_review.reserve_dispatch_and_issue_authorization", return_value="authorization-token"
+        ), mock.patch("dispatch_review.subprocess.run", side_effect=fake_run):
+            self.assertEqual(
+                dispatch_review.main(
+                    [
+                        "--pr",
+                        "https://github.com/acme/widgets/pull/1",
+                        "--repo",
+                        "acme/widgets",
+                        "--head-oid",
+                        "head-1",
+                        "--direct-reviewer",
+                        "BreTt",
+                        "--state-dir",
+                        directory,
+                    ]
+                ),
+                0,
+            )
+            record = json.loads((Path(directory) / "dispatches.jsonl").read_text(encoding="utf-8"))
+
+        self.assertEqual(record["direct_reviewer"], "brett")
+        self.assertEqual(record["state_dir"], str(Path(directory).resolve()))
+        self.assertEqual(record["notification_hook"], "")
+        self.assertEqual(
+            record["authorization_digest"], hashlib.sha256(b"authorization-token").hexdigest()
+        )
 
 
 class StatusTests(unittest.TestCase):

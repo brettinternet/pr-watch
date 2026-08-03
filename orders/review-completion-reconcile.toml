@@ -1,0 +1,8 @@
+[order]
+description = "Finalize reviews published before reviewer cleanup"
+scope = "city"
+trigger = "cooldown"
+interval = "2m"
+exec = "$ORDER_DIR/../scripts/run-review-completion-reconcile-order.sh"
+timeout = "10m"
+idempotent = true
