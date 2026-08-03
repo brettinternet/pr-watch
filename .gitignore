@@ -1,3 +1,6 @@
+# Tasks
+/Taskfile.yaml
+
 # Gas City
 .gc/
 .beads/*
