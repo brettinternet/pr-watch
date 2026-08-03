@@ -1,5 +1,5 @@
 [workspace]
-provider = "codex"
+provider = "omp"
 
 [providers]
 [providers.codex]
