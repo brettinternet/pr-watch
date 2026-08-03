@@ -121,25 +121,29 @@ class ReviewApprovalTests(unittest.TestCase):
             self.assertIsNone(record["expires_at"])
             self.assertEqual(record["body"], "Looks safe.")
 
-    def test_revised_draft_sends_a_new_approval_request(self) -> None:
+    def test_revision_cannot_overwrite_an_outstanding_approval_gate(self) -> None:
+        """One authorization owns exactly one immutable publishable draft.
+
+        Session churn re-running the reviewer must never replace the draft a
+        human is still deciding on, because the stored thread_id/body_digest
+        are what publication validates against.
+        """
         with tempfile.TemporaryDirectory() as city:
             environment = self.environment(city)
             token = self.gate(city)
-            second = subprocess.CompletedProcess(
-                [],
-                0,
-                '{"id":"message-2","message":{"id":"message-2","thread_id":"thread-2"}}',
-                "",
-            )
             with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
                 request_review_approval.subprocess,
                 "run",
-                side_effect=[self.send_result(), second],
+                return_value=self.send_result(),
             ) as run:
                 self.request(token, "first")
-                revised = self.request(token, "second")
-            self.assertEqual(run.call_count, 2)
-            self.assertEqual(revised["thread_id"], "thread-2")
+                with self.assertRaises(review_safety.SafetyError):
+                    self.request(token, "second")
+            run.assert_called_once()
+            record = review_safety.gate_record(token, env=environment)
+            self.assertEqual(record["body"], "first")
+            self.assertEqual(record["thread_id"], "thread-1")
+            self.assertEqual(record["body_digest"], review_safety.draft_digest("--approve", "first"))
 
     def test_formula_forwards_bound_direct_reviewer_to_approval_request(self) -> None:
         formula = (ROOT / "formulas/pr-review.toml").read_text(encoding="utf-8")

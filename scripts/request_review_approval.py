@@ -138,6 +138,11 @@ def send_request(pr_url: str, head_oid: str, action: str, body: str, *, token: s
             raise SafetyError("Review authorization no longer matches configured scope")
         if record.get("body_digest") == digest and record.get("thread_id"):
             return {"thread_id": str(record["thread_id"]), "message_id": str(record.get("message_id", "")), "digest": digest, "reused": "true"}
+        if record.get("thread_id"):
+            raise SafetyError(
+                "Review authorization already owns an outstanding approval draft; "
+                "issue a new authorization to request a revised draft"
+            )
         request_body = (
             "GitHub review approval requested\n"
             f"PR: {canonical}\n"
