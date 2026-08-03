@@ -100,9 +100,10 @@ def _requests_changes(flags: list[str]) -> bool:
     return False
 
 
-def _head_oid(canonical: str) -> str:
+def _head_and_state(canonical: str) -> tuple[str, str]:
+    """Read the current head and PR state in one GitHub call."""
     result = subprocess.run(
-        ["gh", "pr", "view", canonical, "--json", "headRefOid", "--jq", ".headRefOid"],
+        ["gh", "pr", "view", canonical, "--json", "headRefOid,state"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -110,12 +111,25 @@ def _head_oid(canonical: str) -> str:
     )
     if result.returncode or not result.stdout.strip():
         raise SafetyError(result.stderr.strip() or "Could not read current PR head")
-    return result.stdout.strip()
+    try:
+        view = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise SafetyError("gh pr view returned malformed JSON") from exc
+    head = view.get("headRefOid") if isinstance(view, dict) else None
+    state = view.get("state") if isinstance(view, dict) else None
+    if not isinstance(head, str) or not head.strip() or not isinstance(state, str) or not state.strip():
+        raise SafetyError("GitHub returned a malformed PR head and state")
+    return head.strip(), state.strip().upper()
 
 
 def _activate_gate(token: str, canonical: str, direct_reviewer: str, supplied_head: str) -> tuple[str, list[str]]:
     record = gate_record(token)
-    current_head = _head_oid(canonical)
+    current_head, state = _head_and_state(canonical)
+    if state != "OPEN":
+        # A closed or merged PR can never want this review, so the draft is
+        # dead regardless of whether the human ever replies.
+        terminate_gate(token, reason=f"pr-{state.lower()}")
+        raise SafetyError(f"The PR is {state.lower()}; publication is closed")
     if str(record.get("head_oid", "")) != current_head:
         # The draft reviewed code that is no longer the head, so no later reply
         # can ever make it publishable. GitHub — not the caller's assertion —

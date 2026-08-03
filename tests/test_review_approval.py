@@ -41,6 +41,11 @@ class ReviewApprovalTests(unittest.TestCase):
         path = Path(city) / ".gc/pr-watch-control/review-authorizations.json"
         return json.loads(path.read_text(encoding="utf-8"))[token]
 
+    def view_result(self, head: str, state: str = "OPEN") -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            [], 0, json.dumps({"headRefOid": head, "state": state}), ""
+        )
+
     def send_result(self) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(
             [],
@@ -190,7 +195,7 @@ class ReviewApprovalTests(unittest.TestCase):
             ):
                 self.request(token, "Approved body")
 
-            head = subprocess.CompletedProcess([], 0, f"{HEAD}\n", "")
+            head = self.view_result(HEAD)
             review = subprocess.CompletedProcess([], 0, "", "")
             with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
                 publish_review.subprocess,
@@ -246,7 +251,7 @@ class ReviewApprovalTests(unittest.TestCase):
                     request_review_approval.subprocess, "run", return_value=self.send_result()
                 ):
                     self.request(token)
-                head = subprocess.CompletedProcess([], 0, f"{HEAD}\n", "")
+                head = self.view_result(HEAD)
                 with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
                     publish_review.subprocess, "run", side_effect=[head, thread]
                 ) as run:
@@ -268,7 +273,7 @@ class ReviewApprovalTests(unittest.TestCase):
                 request_review_approval.subprocess, "run", return_value=self.send_result()
             ):
                 self.request(token)
-            head = subprocess.CompletedProcess([], 0, f"{HEAD}\n", "")
+            head = self.view_result(HEAD)
             thread = self.thread_result(sender="human", body="reject")
             with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
                 publish_review.subprocess, "run", side_effect=[head, thread]
@@ -296,7 +301,7 @@ class ReviewApprovalTests(unittest.TestCase):
             marker = review_safety.emergency_marker(environment)
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text(json.dumps({"stopped": True}), encoding="utf-8")
-            head = subprocess.CompletedProcess([], 0, f"{HEAD}\n", "")
+            head = self.view_result(HEAD)
             thread = self.thread_result(sender="human", body="reject")
             with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
                 publish_review.subprocess, "run", side_effect=[head, thread]
@@ -320,7 +325,7 @@ class ReviewApprovalTests(unittest.TestCase):
                 request_review_approval.subprocess, "run", return_value=self.send_result()
             ):
                 self.request(token)
-            changed = subprocess.CompletedProcess([], 0, "new-head\n", "")
+            changed = self.view_result("new-head")
             with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
                 publish_review.subprocess, "run", return_value=changed
             ) as run:

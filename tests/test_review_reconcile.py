@@ -88,7 +88,10 @@ class ReviewApprovalReconcileTests(unittest.TestCase):
             }
         )
 
-    def run_reconcile(self, city: str, thread_json: str) -> tuple[int, list[list[str]]]:
+    def view_json(self, head: str = HEAD, state: str = "OPEN") -> str:
+        return json.dumps({"headRefOid": head, "state": state})
+
+    def run_reconcile(self, city: str, thread_json: str, view_json: str | None = None) -> tuple[int, list[list[str]]]:
         """Reconcile with mail reads stubbed and `gh` calls captured."""
         environment = self.environment(city)
         commands: list[list[str]] = []
@@ -98,7 +101,9 @@ class ReviewApprovalReconcileTests(unittest.TestCase):
             if command[:3] == ["gc", "mail", "thread"]:
                 return subprocess.CompletedProcess(command, 0, thread_json, "")
             if command[:2] == ["gh", "pr"] and command[2] == "view":
-                return subprocess.CompletedProcess(command, 0, f"{HEAD}\n", "")
+                return subprocess.CompletedProcess(
+                    command, 0, view_json or self.view_json(), ""
+                )
             if command[:3] == ["gh", "pr", "review"]:
                 return subprocess.CompletedProcess(command, 0, "", "")
             return subprocess.CompletedProcess(command, 0, "", "")
@@ -202,20 +207,9 @@ class ReviewApprovalReconcileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as city:
             token = self.outstanding_gate(city)
             environment = self.environment(city)
-            commands: list[list[str]] = []
-
-            def fake_run(command, *args, **kwargs):  # type: ignore[no-untyped-def]
-                commands.append(list(command))
-                if command[:3] == ["gc", "mail", "thread"]:
-                    return subprocess.CompletedProcess(command, 0, self.thread(), "")
-                if command[:3] == ["gh", "pr", "view"]:
-                    return subprocess.CompletedProcess(command, 0, "moved-head\n", "")
-                return subprocess.CompletedProcess(command, 0, "", "")
-
-            with mock.patch.dict(os.environ, environment, clear=True), mock.patch(
-                "subprocess.run", side_effect=fake_run
-            ):
-                code = reconcile_review_approvals.main([])
+            code, commands = self.run_reconcile(
+                city, self.thread(), self.view_json(head="moved-head")
+            )
 
             self.assertEqual(code, 0)
             self.assertEqual(self.posted(commands), [])
@@ -227,6 +221,25 @@ class ReviewApprovalReconcileTests(unittest.TestCase):
             self.assertEqual(record["head_oid"], HEAD)
             with self.assertRaises(review_safety.SafetyError):
                 review_safety.gate_record(token, env=environment)
+
+    def test_closed_or_merged_pr_closes_the_gate_without_posting(self) -> None:
+        """A PR that is no longer open can never want this review."""
+        for state in ("CLOSED", "MERGED"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as city:
+                token = self.outstanding_gate(city)
+                environment = self.environment(city)
+                # No reply at all: the PR's own state ends the wait.
+                code, commands = self.run_reconcile(
+                    city, self.thread(body="hmm"), self.view_json(state=state)
+                )
+
+                self.assertEqual(code, 0)
+                self.assertEqual(self.posted(commands), [])
+                record = self.stored_record(city, token)
+                self.assertTrue(record["consumed"])
+                self.assertEqual(record["terminal_reason"], f"pr-{state.lower()}")
+                with self.assertRaises(review_safety.SafetyError):
+                    review_safety.gate_record(token, env=environment)
 
     def test_emergency_stop_blocks_reconciliation(self) -> None:
         with tempfile.TemporaryDirectory() as city:

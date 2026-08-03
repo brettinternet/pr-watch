@@ -209,7 +209,7 @@ task review:once -- \
   --post-mode mail
 ```
 
-`mail` sends the exact proposed review—either a comment or an approval—to the Gas City `human` mailbox and passively parks the reviewer without a timeout. Reply `approve` in that mail thread to post the bound draft. Your first reply decides: any other reply permanently closes that draft, and a new push to the PR closes it too. Silence never posts and leaves the draft awaiting your decision. The default `auto` mode immediately posts the review, which may be either a comment or an approval.
+`mail` sends the exact proposed review—either a comment or an approval—to the Gas City `human` mailbox and passively parks the reviewer without a timeout. Reply `approve` in that mail thread to post the bound draft. Your first reply decides: any other reply permanently closes that draft. A new push, or closing or merging the PR, closes it too. Silence never posts and leaves the draft awaiting your decision for as long as the PR stays open on that head. The default `auto` mode immediately posts the review, which may be either a comment or an approval.
 
 The post mode is part of the dispatch identity. Approval is bound to the PR, current head, exact review action and body, and the specific mail thread; changing the draft requires a new approval request. Because a closed draft is never retried, revising means dispatching a fresh review—add the disagreement to `--instructions` so the next review accounts for it.
 
@@ -572,6 +572,12 @@ The retained checkout is evidence and must not be discarded implicitly.
   are reported through `local_state.errors` without hiding valid evidence.
 - Normal session retirement uses Gas City's lifecycle. `task emergency:stop`
   deliberately force-stops sessions and verifies the result.
+- Mail approval gates deliberately have no expiry, so waiting is unbounded on
+  purpose: a late reply still publishes safely because the head, draft digest,
+  and thread bindings—not recency—are what make publication correct. Instead of
+  a timeout, which would silently discard a draft the reviewer was about to
+  approve, a gate is closed only on a fact that makes it unpublishable: the
+  human declined, a new head superseded it, or the PR is closed or merged.
 
 ### A reviewed PR still looks dispatched
 
@@ -590,5 +596,5 @@ Push a new commit so the PR has a new head. Changing review criteria or clearing
 5. Immediately before dispatch, it rechecks the head and submitted reviews and skips a current-head review by the authenticated user.
 6. The central safety gate checks the emergency latch and rolling-hour budget, then issues a single-use authorization bound to that PR before dispatching the formula.
 7. The reviewer inspects the PR with `gh pr view` and `gh pr diff`. In `mail` mode it mails the exact draft to `human` and passively waits for an explicit approval reply.
-8. The publish helper rechecks scope, emergency state, expiry, PR/head/draft binding, mail approval when required, and single use before posting.
+8. The publish helper rechecks scope, emergency state, expiry, PR/head/draft binding, mail approval when required, and single use before posting. It also closes a mail draft that can never publish—declined, superseded by a new head, or belonging to a closed or merged PR—so no draft is retried forever.
 9. The reviewer records the `reviewed` lifecycle event; optional Pushover or custom hooks run afterward.
