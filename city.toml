@@ -12,7 +12,8 @@ ready_delay_ms = 0
 
 [providers.omp]
 base = "builtin:omp"
-ready_delay_ms = 0
+ready_delay_ms = 8000
+
 
 # [mail]
 # retention_ttl controls how long read messages are retained before purge.
