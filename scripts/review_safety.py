@@ -282,17 +282,57 @@ def stamp_session_link(env: Mapping[str, str] | None = None) -> None:
         pass
 
 
-def canonical_draft(action: str, body: str) -> tuple[str, str]:
-    """Return immutable, hashable review draft values."""
-    if action not in {"--approve", "--comment"}:
-        raise SafetyError("Review action must be --approve or --comment")
-    return action, body.rstrip("\n")
+def canonical_review(value: object) -> dict[str, Any]:
+    """Validate and deterministically normalize a GitHub review payload."""
+    if not isinstance(value, dict) or set(value) != {"event", "body", "commit_id", "comments"}:
+        raise SafetyError("Review payload must contain exactly event, body, commit_id, and comments")
+    event = value["event"]
+    body = value["body"]
+    commit_id = value["commit_id"]
+    comments = value["comments"]
+    if event not in {"APPROVE", "COMMENT"}:
+        raise SafetyError("Review event must be APPROVE or COMMENT")
+    if not isinstance(body, str) or not isinstance(commit_id, str) or not commit_id.strip():
+        raise SafetyError("Review body and commit_id must be strings, and commit_id must not be empty")
+    if not isinstance(comments, list):
+        raise SafetyError("Review comments must be an array")
+    normalized_comments: list[dict[str, Any]] = []
+    anchors: set[tuple[str, int, str]] = set()
+    for comment in comments:
+        if not isinstance(comment, dict) or set(comment) != {"path", "line", "side", "body"}:
+            raise SafetyError("Each review comment must contain exactly path, line, side, and body")
+        path = comment["path"]
+        line = comment["line"]
+        side = comment["side"]
+        comment_body = comment["body"]
+        if not isinstance(path, str) or not path or path.startswith("/") or any(part in {"", ".", ".."} for part in path.split("/")):
+            raise SafetyError("Review comment path must be a relative repository path")
+        if not isinstance(line, int) or isinstance(line, bool) or line < 1:
+            raise SafetyError("Review comment line must be a positive integer")
+        if side not in {"LEFT", "RIGHT"} or not isinstance(comment_body, str) or not comment_body.rstrip("\n"):
+            raise SafetyError("Review comment side must be LEFT or RIGHT and body must not be empty")
+        anchor = (path, line, side)
+        if anchor in anchors:
+            raise SafetyError("Review comments must not share an anchor")
+        anchors.add(anchor)
+        normalized_comments.append({"path": path, "line": line, "side": side, "body": comment_body.rstrip("\n")})
+    normalized_body = body.rstrip("\n")
+    if event == "APPROVE" and normalized_comments:
+        raise SafetyError("Approval reviews cannot contain comments")
+    if event == "COMMENT" and not normalized_body:
+        raise SafetyError("Comment reviews require a body")
+    normalized_comments.sort(key=lambda comment: (comment["path"], comment["line"], comment["side"], comment["body"]))
+    return {"event": event, "body": normalized_body, "commit_id": commit_id.strip(), "comments": normalized_comments}
 
 
-def draft_digest(action: str, body: str) -> str:
-    action, body = canonical_draft(action, body)
-    payload = json.dumps({"action": action, "body": body}, ensure_ascii=False, separators=(",", ":"))
+def review_digest(review: object) -> str:
+    canonical = canonical_review(review)
+    payload = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+
+
 
 
 def read_authorization(token: str, *, env: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -356,17 +396,16 @@ def activate_gate_authorization(
     pr_url: str,
     *,
     head_oid: str,
-    action: str,
-    body: str,
+    review: object,
     thread_id: str,
     now: float | None = None,
     direct_reviewer: str = "",
     env: Mapping[str, str] | None = None,
 ) -> str:
-    """Verify a human reply and exchange the gate for a fresh auto token."""
+    """Exchange an approved, full structured review for an auto token."""
     canonical = canonicalize_pr_url(pr_url)
-    action, body = canonical_draft(action, body)
-    digest = draft_digest(action, body)
+    review = canonical_review(review)
+    digest = review_digest(review)
     current = time.time() if now is None else now
     with safety_lock(env) as directory:
         if emergency_active(env):
@@ -383,9 +422,11 @@ def activate_gate_authorization(
             raise SafetyError("Review authorization does not require mail approval")
         if record.get("pr_url") != canonical or str(record.get("head_oid", "")) != head_oid:
             raise SafetyError("Mail approval is bound to a different PR head")
+        if review["commit_id"] != head_oid:
+            raise SafetyError("Mail approval review is bound to a different commit")
         if str(record.get("direct_reviewer", "")) != direct_reviewer.lower():
             raise SafetyError("Review authorization is bound to a different direct reviewer")
-        if str(record.get("body_digest", "")) != digest or str(record.get("thread_id", "")) != thread_id:
+        if str(record.get("review_digest", "")) != digest or str(record.get("thread_id", "")) != thread_id:
             raise SafetyError("Approval does not match the authorized review draft")
         scope = str(record.get("scope", ""))
         values = publication_environment(env)
@@ -405,9 +446,8 @@ def activate_gate_authorization(
             "consumed": False,
             "post_mode": "auto",
             "head_oid": head_oid,
-            "action": action,
-            "body": body,
-            "body_digest": digest,
+            "review": review,
+            "review_digest": digest,
             "source_gate": token,
         }
         record["consumed"] = True
