@@ -62,7 +62,7 @@ Options:
   --max-dispatches NUMBER   Maximum new reviews per poll (PR_WATCH_MAX_DISPATCHES; default: 1)
   -h, --help                Show this help
 
-Use `task review:state:clear` to allow all currently matching PRs to be dispatched again.
+Use `task gascity:review:state:clear` to allow all currently matching PRs to be dispatched again.
 """
 
 

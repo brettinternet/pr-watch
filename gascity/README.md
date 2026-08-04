@@ -1,6 +1,7 @@
 # Gas City PR Watch
 
 This is the Gas City implementation of the two PR-watch pipelines. For the orchestrator-neutral experiment overview, see [PR Watch](../README.md).
+Run namespaced `task gascity:*` commands from the repository root. Run raw `gc` and state-file commands from `gascity/`.
 
 ## Requirements
 
@@ -285,7 +286,7 @@ For the Gas City dashboard, keep its listener on loopback and forward it over SS
 
 ```sh
 # First get the actual listener URL from the watcher host.
-ssh WATCHER_HOST 'cd /path/to/pr-watch && gc dashboard --no-open'
+ssh WATCHER_HOST 'cd /path/to/pr-watch/gascity && gc dashboard --no-open'
 
 # If that command reports port 8372:
 ssh -N -L 8372:127.0.0.1:8372 WATCHER_HOST
@@ -476,7 +477,7 @@ Run `task` to list commands.
 
 | Command                                              | Purpose                                                     |
 | ---------------------------------------------------- | ----------------------------------------------------------- |
-| `task gascity:init`                                  | Install tools, hooks, and local Gas City state.             |
+| `task gascity:init`                                  | Initialize local Gas City and Beads state.                  |
 | `task gascity:city:init`                             | Initialize missing Gas City and Beads state.                |
 | `task gascity:city:start` / `task gascity:city:stop` | Start a city or stop the supervisor and all managed cities. |
 | `task gascity:city:resume`                           | Clear Gas City's suspension; enables no watcher.            |

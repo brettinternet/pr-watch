@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 
 
-DEFAULT_VOICE_INSTRUCTIONS_FILE = Path(__file__).resolve().parents[2] / "gascity" / "instructions" / "voice.md"
+DEFAULT_VOICE_INSTRUCTIONS_FILE = Path(__file__).resolve().parent.parent / "instructions" / "voice.md"
 
 
 def read_voice_instructions(path: str | Path) -> str:
