@@ -7,6 +7,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -237,9 +238,9 @@ def main(argv: list[str]) -> int:
         search_args.extend(["--owner", user])
     query_parts = blocklist_qualifiers(blocklists)
     if search_query:
-        query_parts.append(search_query)
+        query_parts.extend(shlex.split(search_query))
     if query_parts:
-        search_args.extend(["--", " ".join(query_parts)])
+        search_args.extend(["--", *query_parts])
     returncode, stdout, stderr = run_command(search_args)
     search_error = stderr if returncode else ""
     requested_pr_urls = stdout.rstrip("\n").splitlines() if returncode == 0 else []

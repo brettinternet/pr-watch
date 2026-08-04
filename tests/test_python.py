@@ -180,6 +180,29 @@ class StatusTests(unittest.TestCase):
             ["-org:Acme", "-org:other", "-author:Bot", "-author:human", "-repo:Acme/widgets", "-repo:x/y"],
         )
 
+    def test_status_search_query_passes_terms_separately(self) -> None:
+        query = 'created:>=2026-08-01T00:00:00-06:00 draft:false author:JaremAndersen label:"needs review"'
+        responses = iter([(0, "", ""), (0, "brett\n", ""), (0, "{}", ""), (0, "[]", "")])
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            status_script, "run_command", side_effect=responses
+        ) as run, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                status_script.main(
+                    ["--repo", "acme/widgets", "--search-query", query, "--state-dir", directory, "--json"]
+                ),
+                0,
+            )
+        self.assertEqual(
+            run.call_args_list[0].args[0][-5:],
+            [
+                "--",
+                "created:>=2026-08-01T00:00:00-06:00",
+                "draft:false",
+                "author:JaremAndersen",
+                "label:needs review",
+            ],
+        )
+
     def test_blocklist_validation_is_fail_closed(self) -> None:
         for kwargs in (
             {"organizations": ["bad value"]},
@@ -460,7 +483,7 @@ class WatcherTests(unittest.TestCase):
                     "--review-requested",
                     "reviewer",
                     "--search-query",
-                    "draft:false",
+                    'created:>=2026-08-01T00:00:00-06:00 draft:false author:JaremAndersen label:"needs review"',
                     "--state-dir",
                     directory,
                 ]
@@ -470,7 +493,16 @@ class WatcherTests(unittest.TestCase):
         self.assertIn("--owner", args)
         self.assertIn("octocat", args)
         self.assertIn("--review-requested", args)
-        self.assertEqual(args[-2:], ["--", "draft:false"])
+        self.assertEqual(
+            args[-5:],
+            [
+                "--",
+                "created:>=2026-08-01T00:00:00-06:00",
+                "draft:false",
+                "author:JaremAndersen",
+                "label:needs review",
+            ],
+        )
 
     def test_review_search_args_include_blocklists_in_raw_query(self) -> None:
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
@@ -487,7 +519,7 @@ class WatcherTests(unittest.TestCase):
             )
         assert config is not None
         args = watch_review_requests.ReviewRequestWatcher(config).search_args()
-        self.assertEqual(args[-2:], ["--", "-org:Acme -author:bot -repo:x/y draft:false"])
+        self.assertEqual(args[-5:], ["--", "-org:Acme", "-author:bot", "-repo:x/y", "draft:false"])
 
     def test_wait_before_dispatch_propagates_sleep_failure(self) -> None:
         config: dict[str, object] = {
