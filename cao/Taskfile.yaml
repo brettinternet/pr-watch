@@ -81,6 +81,9 @@ tasks:
   test:
     desc: Run CAO Python unit tests
     cmd: ./scripts/with-env.sh test {{.CLI_ARGS}}
+  typecheck:
+    desc: Check CAO Python types
+    cmd: PYTHONPATH=scripts pyright scripts/*.py tests/*.py
   create-env-file:
     desc: Create the local CAO environment file
     cmd: ./scripts/with-env.sh create-env-file {{.CLI_ARGS}}
