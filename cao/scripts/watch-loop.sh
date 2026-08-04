@@ -22,6 +22,10 @@ watcher_args=()
 while (($#)); do
   case $1 in
     --) shift ;;
+    --all-repositories)
+      printf '%s\n' 'Bounded watch mode does not allow --all-repositories.' >&2
+      exit 2
+      ;;
     --minutes)
       if (($# < 2)); then printf 'missing value for --minutes\n' >&2; exit 2; fi
       minutes=$2

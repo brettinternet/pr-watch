@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import subprocess
 import sys
@@ -14,7 +13,7 @@ from typing import Any
 
 from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name
 from dispatch_review import append_jsonl, emit_event, fail, json_compact
-from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instructions
+from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instructions, policy_hash
 from review_safety import SafetyError, canonicalize_pr_url
 
 
@@ -160,14 +159,20 @@ def main(argv: list[str]) -> int:
     provider = str(values["provider"])
     cao_provider = map_provider(provider)
     head_oid = str(values["head_oid"])
-    policy = "\0".join((reviewer, str(values["instructions"]), provider, hook))
+    dispatch_policy_hash = policy_hash(
+        profile="pr-watch-babysitter",
+        instructions=str(values["instructions"]),
+        provider=provider,
+        reviewer=reviewer,
+        notification_hook=hook,
+    )
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     record: dict[str, Any] = {
         "timestamp": timestamp,
         "watcher_type": "owned-prs",
         "pr_url": pr_url,
         "head_oid": head_oid,
-        "policy_hash": hashlib.sha256(policy.encode()).hexdigest(),
+        "policy_hash": dispatch_policy_hash,
         "reviewer": reviewer,
         "state_dir": str(state_dir),
         "notification_hook": hook,

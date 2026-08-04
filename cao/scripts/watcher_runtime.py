@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -85,7 +84,7 @@ class PollingWatcher(ABC):
         watcher_type: str,
         event_namespace: str,
         identity_file: str,
-        policy_values: tuple[str, ...],
+        policy_hash_value: str,
     ) -> None:
         self.config = config
         self.watcher_type = watcher_type
@@ -96,7 +95,7 @@ class PollingWatcher(ABC):
         self.events_file = self.state_dir / "events.jsonl"
         self.watch_lock = self.state_dir / "watch.lock"
         self.lock_owner: str | None = None
-        self.policy_hash = hashlib.sha256("\0".join(policy_values).encode()).hexdigest()
+        self.policy_hash = policy_hash_value
 
     def run_command(
         self,

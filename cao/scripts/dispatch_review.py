@@ -19,7 +19,7 @@ from string import Template
 from typing import Any
 
 from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name
-from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instructions
+from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instructions, policy_hash
 from review_safety import (
     RATE_LIMIT_EXIT_CODE,
     SAFETY_EXIT_CODE,
@@ -314,15 +314,6 @@ def main(argv: list[str]) -> int:
         print(str(exc), file=sys.stderr)
         return 1
 
-    policy_hash = hashlib.sha256(
-        instructions.encode()
-        + b"\0"
-        + provider.encode()
-        + b"\0"
-        + post_mode.encode()
-        + b"\0"
-        + str(values["inline_comments"]).encode()
-    ).hexdigest()
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     head_oid = str(values["head_oid"])
@@ -343,6 +334,15 @@ def main(argv: list[str]) -> int:
         return fail("Review publication requires a PR head OID (--head-oid or a successful gh pr view).")
 
     direct_reviewer = str(values["direct_reviewer"]).strip().lstrip("@").lower()
+    dispatch_policy_hash = policy_hash(
+        profile="pr-watch-reviewer",
+        instructions=instructions,
+        provider=provider,
+        reviewer=direct_reviewer,
+        post_mode=post_mode,
+        inline_comments=str(values["inline_comments"]),
+        notification_hook=hook,
+    )
     safety_environment["PR_WATCH_REPOSITORY"] = str(values["repository"])
     safety_environment["PR_WATCH_ORGANIZATION"] = str(values["organization"])
     safety_environment["PR_WATCH_USER"] = str(values["user"])
@@ -398,7 +398,7 @@ def main(argv: list[str]) -> int:
     session_name = parse_session_name(launched.stdout or "")
     if launched.returncode or not session_name:
         error = (launched.stderr or "").strip() or "CAO launch did not return a session name"
-        failed_record(state_dir, timestamp, pr_url, head_oid, policy_hash, error)
+        failed_record(state_dir, timestamp, pr_url, head_oid, dispatch_policy_hash, error)
         print(f"CAO dispatch failed for {pr_url}: {error}", file=sys.stderr)
         return 1
 
@@ -408,7 +408,7 @@ def main(argv: list[str]) -> int:
         "event": "dispatched",
         "pr_url": pr_url,
         "head_oid": head_oid,
-        "policy_hash": policy_hash,
+        "policy_hash": dispatch_policy_hash,
         "session_name": session_name,
         "dashboard_url": dashboard_url,
         "direct_reviewer": direct_reviewer,

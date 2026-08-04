@@ -86,6 +86,8 @@ class WatchersCaoTests(unittest.TestCase):
             dispatch_command = run.call_args_list[-1].args[0]
             self.assertEqual(dispatch_command[0], str(Path(fixture) / "scripts" / "dispatch-review.sh"))
             self.assertNotIn("--target", dispatch_command)
+            events = [json.loads(line) for line in (Path(state) / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(events[0]["event"], "discovered")
 
     def test_record_event_only_writes_local_jsonl(self) -> None:
         with tempfile.TemporaryDirectory() as state:
@@ -106,6 +108,20 @@ class WatchersCaoTests(unittest.TestCase):
             record = json.loads((Path(state) / "events.jsonl").read_text(encoding="utf-8"))
             self.assertEqual(record["event"], "discovered")
 
+
+    def test_watch_loop_rejects_global_scope_for_both_modes(self) -> None:
+        loop = ROOT / "scripts" / "watch-loop.sh"
+        for mode in ("review", "babysit"):
+            with self.subTest(mode=mode):
+                result = subprocess.run(
+                    [str(loop), mode, "--minutes", "1", "--all-repositories"],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--all-repositories", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

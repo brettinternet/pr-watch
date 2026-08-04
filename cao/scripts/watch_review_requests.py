@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import cast
 
 from cao_env import cao_root, default_state_dir
-from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, read_voice_instructions
+from instruction_policy import (
+    DEFAULT_VOICE_INSTRUCTIONS_FILE,
+    compose_instruction_text,
+    policy_hash,
+    read_voice_instructions,
+)
 from review_safety import (
     SafetyError,
     authenticated_login,
@@ -88,6 +93,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "hook": env_default("PR_WATCH_HOOK"),
         "provider": env_default("PR_WATCH_PROVIDER", "codex"),
         "post_mode": env_default("PR_WATCH_REVIEW_POST_MODE", "auto"),
+        "inline_comments": env_default("PR_WATCH_REVIEW_INLINE_COMMENTS", "true"),
         "state_dir": env_default("PR_WATCH_STATE_DIR", str(default_state_dir("review-requests"))),
         "timeout_seconds": env_default("PR_WATCH_REVIEW_TIMEOUT"),
         "timeout_minutes": env_default("PR_WATCH_REVIEW_TIMEOUT_MINUTES"),
@@ -228,6 +234,9 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
     if config["post_mode"] not in {"auto", "approval"}:
         print("Unsupported post mode: expected auto or approval.", file=sys.stderr)
         raise SystemExit(2)
+    if config["inline_comments"] not in {"true", "false"}:
+        print("PR_WATCH_REVIEW_INLINE_COMMENTS must be true or false.", file=sys.stderr)
+        raise SystemExit(2)
     required_checks = config["required_checks"]
     if not isinstance(required_checks, bool):
         normalized_required_checks = str(required_checks).lower()
@@ -249,6 +258,10 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
     if hook and not (os.path.isfile(hook) and os.access(hook, os.X_OK)):
         print(f"Notification hook is not executable: {hook}", file=sys.stderr)
         raise SystemExit(2)
+    if hook:
+        config["hook"] = os.path.abspath(hook)
+    elif os.environ.get("PUSHOVER_TOKEN") and os.environ.get("PUSHOVER_USER_KEY"):
+        config["hook"] = str(cao_root() / "scripts" / "pushover-hook.sh")
     config["limit"] = int(limit)
     config["max_dispatches"] = int(max_dispatches)
     return config
@@ -289,16 +302,34 @@ class ReviewRequestWatcher(PollingWatcher):
             watcher_type="review-request",
             event_namespace="review",
             identity_file="dispatched-prs",
-            policy_values=(
-                str(config["instructions"]),
-                str(config.get("voice_instructions", "")),
-                str(config["provider"]),
-                str(config["post_mode"]),
+            policy_hash_value=policy_hash(
+                profile="pr-watch-reviewer",
+                instructions=compose_instruction_text(
+                    str(config["instructions"]), str(config.get("voice_instructions", ""))
+                ),
+                provider=str(config["provider"]),
+                reviewer=str(config.get("direct_reviewer", "")).strip().lower(),
+                post_mode=str(config["post_mode"]),
+                inline_comments=str(config.get("inline_comments", "true")),
+                notification_hook=str(config.get("hook", "")),
             ),
         )
         self.repository = str(config["repository"])
         self.organization = str(config["organization"])
         self.user = str(config["user"])
+
+    def set_policy_hash(self, direct_reviewer: str) -> None:
+        self.policy_hash = policy_hash(
+            profile="pr-watch-reviewer",
+            instructions=compose_instruction_text(
+                str(self.config["instructions"]), str(self.config.get("voice_instructions", ""))
+            ),
+            provider=str(self.config["provider"]),
+            reviewer=direct_reviewer.strip().lower(),
+            post_mode=str(self.config["post_mode"]),
+            inline_comments=str(self.config.get("inline_comments", "true")),
+            notification_hook=str(self.config.get("hook", "")),
+        )
 
     def search_args(self) -> list[str]:
         args = ["gh", "search", "prs", "--state", "open", "--json", "url", "--jq", ".[].url", "--limit", str(self.config["limit"])]
@@ -436,6 +467,7 @@ class ReviewRequestWatcher(PollingWatcher):
             self.record_event("failed", "", "", error)
             return False
         viewer_login = direct_login
+        self.set_policy_hash(direct_login)
         if not viewer_login:
             ok, viewer_login, error = self.authenticated_viewer_login()
             if not ok:
@@ -520,6 +552,7 @@ class ReviewRequestWatcher(PollingWatcher):
             if reviewed:
                 self.record_event("skipped", pr_url, head_oid, "Authenticated user already reviewed the current head")
                 continue
+            self.record_event("discovered", pr_url, head_oid)
             dispatch_args = [
                 "--pr", pr_url,
                 "--instructions", str(self.config["instructions"]),

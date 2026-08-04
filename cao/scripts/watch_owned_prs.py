@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import cast
 
 from cao_env import cao_root, default_state_dir, map_provider
-from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, read_voice_instructions
+from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instruction_text, policy_hash, read_voice_instructions
 from watch_review_requests import env_default
 from watcher_runtime import PollingWatcher, blocklist_qualifiers, parse_blocklists
 
@@ -190,6 +190,8 @@ def parse_args(argv: list[str]) -> dict[str, object]:
     if hook and not (os.path.isfile(hook) and os.access(hook, os.X_OK)):
         print(f"Notification hook is not executable: {hook}", file=sys.stderr)
         raise SystemExit(2)
+    if hook:
+        config["hook"] = os.path.abspath(hook)
     return config
 
 
@@ -200,11 +202,14 @@ class OwnedPRWatcher(PollingWatcher):
             watcher_type="owned-prs",
             event_namespace="babysit",
             identity_file="babysat-prs",
-            policy_values=(
-                str(config["reviewer"]),
-                str(config["instructions"]),
-                str(config.get("voice_instructions", "")),
-                str(config["provider"]),
+            policy_hash_value=policy_hash(
+                profile="pr-watch-babysitter",
+                instructions=compose_instruction_text(
+                    str(config["instructions"]), str(config.get("voice_instructions", ""))
+                ),
+                provider=str(config["provider"]),
+                reviewer=str(config["reviewer"]),
+                notification_hook=str(config.get("hook", "")),
             ),
         )
 
