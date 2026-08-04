@@ -1,2 +1,2 @@
-provider = "opencode"
+provider = "omp"
 max_active_sessions = 1

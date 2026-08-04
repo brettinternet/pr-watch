@@ -621,9 +621,9 @@ GC_LOG="$gc_log" \
 "$root/scripts/dispatch-review.sh" \
   --pr https://github.com/acme/widgets/pull/3 \
   --repo acme/widgets \
-  --provider opencode \
-  --head-oid head-opencode
-grep -Fq -- 'reviewer-opencode pr-review' "$gc_log"
+  --provider omp \
+  --head-oid head-omp
+grep -Fq -- 'reviewer-omp pr-review' "$gc_log"
 
 # The owned-PR watcher dispatches one long-lived babysitter per PR and policy,
 # even when a later poll observes a new head.
@@ -971,7 +971,7 @@ if PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" "$root/scripts/watch-review-reque
 fi
 
 cmp -s "$root/agents/reviewer-claude/prompt.template.md" "$root/agents/reviewer-codex/prompt.template.md"
-cmp -s "$root/agents/reviewer-codex/prompt.template.md" "$root/agents/reviewer-opencode/prompt.template.md"
+cmp -s "$root/agents/reviewer-codex/prompt.template.md" "$root/agents/reviewer-omp/prompt.template.md"
 cmp -s "$root/agents/babysitter-claude/prompt.template.md" "$root/agents/babysitter-codex/prompt.template.md"
 cmp -s "$root/agents/babysitter-codex/prompt.template.md" "$root/agents/babysitter-omp/prompt.template.md"
 grep -Fq -- 'You may use the criteria to focus the review' "$root/agents/reviewer-codex/prompt.template.md"
