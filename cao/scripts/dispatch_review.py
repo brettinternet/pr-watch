@@ -19,7 +19,12 @@ from string import Template
 from typing import Any
 
 from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name, resolve_notification_hook
-from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instructions, policy_hash
+from instruction_policy import (
+    DEFAULT_VOICE_INSTRUCTIONS_FILE,
+    compose_instructions,
+    compose_task_instructions,
+    policy_hash,
+)
 from review_safety import (
     RATE_LIMIT_EXIT_CODE,
     SAFETY_EXIT_CODE,
@@ -61,7 +66,8 @@ Dispatch one fixed `pr-watch-reviewer` profile through CAO.
 Options:
   --pr URL                 Pull-request URL (required; PR_WATCH_PR_URL)
   --instructions TEXT      Additional review instructions (PR_WATCH_INSTRUCTIONS)
-  --instructions-file PATH Read additional review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
+  --instructions-file PATH Read shared review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
+  --voice-instructions TEXT Additional voice instructions (PR_WATCH_VOICE_INSTRUCTIONS)
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH              Executable notification hook (PR_WATCH_HOOK)
   --provider NAME          opencode, claude, codex, or mock (PR_WATCH_PROVIDER; default: opencode)
@@ -92,6 +98,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "pr_url": env_or("PR_WATCH_PR_URL", ""),
         "instructions": os.environ.get("PR_WATCH_INSTRUCTIONS", ""),
         "instructions_file": os.environ.get("PR_WATCH_INSTRUCTIONS_FILE", ""),
+        "voice_instructions": os.environ.get("PR_WATCH_VOICE_INSTRUCTIONS", ""),
         "voice_instructions_file": env_or(
             "PR_WATCH_VOICE_INSTRUCTIONS_FILE", str(DEFAULT_VOICE_INSTRUCTIONS_FILE)
         ),
@@ -111,6 +118,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "--pr": "pr_url",
         "--instructions": "instructions",
         "--instructions-file": "instructions_file",
+        "--voice-instructions": "voice_instructions",
         "--voice-instructions-file": "voice_instructions_file",
         "--hook": "hook",
         "--provider": "provider",
@@ -155,10 +163,6 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
             cli_scope = option
             values["repository"] = values["organization"] = values["user"] = ""
             values[key] = argv[index + 1]
-        if key == "instructions":
-            values["instructions_file"] = ""
-        elif key == "instructions_file":
-            values["instructions"] = ""
         index += 2
     try:
         map_provider(str(values["provider"]))
@@ -246,23 +250,16 @@ def main(argv: list[str]) -> int:
         return parse_code
     values = parsed
 
-    instructions = values["instructions"]
-    instructions_file = values["instructions_file"]
-    if instructions and instructions_file:
-        return fail("--instructions and --instructions-file cannot be used together.")
-    if instructions_file:
-        instruction_path = Path(instructions_file)
-        if not instruction_path.is_file() or not os.access(instruction_path, os.R_OK):
-            return fail(f"Instructions file is not readable: {instructions_file}")
-        try:
-            # Bash command substitution removes trailing newline characters.
-            instructions = instruction_path.read_text(encoding="utf-8").rstrip("\n")
-        except OSError:
-            return fail(f"Instructions file is not readable: {instructions_file}")
-    elif not instructions:
-        instructions = DEFAULT_INSTRUCTIONS
     try:
-        instructions = compose_instructions(instructions, values["voice_instructions_file"])
+        task_instructions = compose_task_instructions(
+            str(values["instructions"]), str(values["instructions_file"]), DEFAULT_INSTRUCTIONS
+        )
+    except (OSError, UnicodeError):
+        return fail(f"Instructions file is not readable: {values['instructions_file']}")
+    try:
+        instructions = compose_instructions(
+            task_instructions, values["voice_instructions_file"], str(values["voice_instructions"])
+        )
     except (OSError, UnicodeError):
         return fail(f"Voice instructions file is not readable: {values['voice_instructions_file']}")
 

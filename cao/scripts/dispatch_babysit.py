@@ -13,7 +13,12 @@ from typing import Any
 
 from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name, resolve_notification_hook
 from dispatch_review import append_jsonl, emit_event, fail, json_compact
-from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instructions, policy_hash
+from instruction_policy import (
+    DEFAULT_VOICE_INSTRUCTIONS_FILE,
+    compose_instructions,
+    compose_task_instructions,
+    policy_hash,
+)
 from review_safety import SafetyError, canonicalize_pr_url
 
 
@@ -43,7 +48,8 @@ Options:
   --pr URL                 Pull-request URL (required)
   --reviewer USER          Reviewer to request and await; omit to skip that phase
   --instructions TEXT      Additional babysitting instructions
-  --instructions-file PATH Read additional instructions from a file
+  --instructions-file PATH Read shared babysitting instructions from a file
+  --voice-instructions TEXT Additional voice instructions (PR_WATCH_VOICE_INSTRUCTIONS)
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH              Executable notification hook
   --provider NAME          opencode, claude, codex, or mock (default: opencode)
@@ -61,6 +67,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "reviewer": os.environ.get("PR_WATCH_BABYSIT_REVIEWER", ""),
         "instructions": os.environ.get("PR_WATCH_BABYSIT_INSTRUCTIONS", ""),
         "instructions_file": os.environ.get("PR_WATCH_BABYSIT_INSTRUCTIONS_FILE", ""),
+        "voice_instructions": os.environ.get("PR_WATCH_VOICE_INSTRUCTIONS", ""),
         "voice_instructions_file": os.environ.get("PR_WATCH_VOICE_INSTRUCTIONS_FILE")
         or str(DEFAULT_VOICE_INSTRUCTIONS_FILE),
         "hook": os.environ.get("PR_WATCH_HOOK", ""),
@@ -73,6 +80,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "--reviewer": "reviewer",
         "--instructions": "instructions",
         "--instructions-file": "instructions_file",
+        "--voice-instructions": "voice_instructions",
         "--voice-instructions-file": "voice_instructions_file",
         "--hook": "hook",
         "--provider": "provider",
@@ -94,10 +102,6 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
             print(f"missing value for {option}", file=sys.stderr)
             return None, 2
         values[key] = argv[index + 1]
-        if key == "instructions":
-            values["instructions_file"] = ""
-        elif key == "instructions_file":
-            values["instructions"] = ""
         index += 2
     try:
         map_provider(values["provider"])
@@ -120,17 +124,18 @@ def main(argv: list[str]) -> int:
         return code
     if not values["pr_url"]:
         return fail("A pull-request URL is required (--pr or PR_WATCH_PR_URL).")
-    if values["instructions"] and values["instructions_file"]:
-        return fail("--instructions and --instructions-file cannot be used together.")
-    if values["instructions_file"]:
-        path = Path(values["instructions_file"])
-        if not path.is_file() or not os.access(path, os.R_OK):
-            return fail(f"Instructions file is not readable: {path}")
-        values["instructions"] = path.read_text(encoding="utf-8").rstrip("\n")
-    elif not values["instructions"]:
-        values["instructions"] = DEFAULT_INSTRUCTIONS
     try:
-        values["instructions"] = compose_instructions(values["instructions"], values["voice_instructions_file"])
+        values["instructions"] = compose_task_instructions(
+            str(values["instructions"]), str(values["instructions_file"]), DEFAULT_INSTRUCTIONS
+        )
+    except (OSError, UnicodeError):
+        return fail(f"Instructions file is not readable: {values['instructions_file']}")
+    try:
+        values["instructions"] = compose_instructions(
+            str(values["instructions"]),
+            values["voice_instructions_file"],
+            str(values["voice_instructions"]),
+        )
     except (OSError, UnicodeError):
         return fail(f"Voice instructions file is not readable: {values['voice_instructions_file']}")
 

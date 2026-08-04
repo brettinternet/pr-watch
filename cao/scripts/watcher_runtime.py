@@ -103,6 +103,7 @@ class PollingWatcher(ABC):
         *,
         capture: bool = False,
         quiet: bool = False,
+        env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         try:
             return subprocess.run(
@@ -112,6 +113,7 @@ class PollingWatcher(ABC):
                 stdout=subprocess.DEVNULL if quiet else None,
                 stderr=subprocess.DEVNULL if quiet else None,
                 check=False,
+                env=env,
             )
         except FileNotFoundError as error:
             return subprocess.CompletedProcess(args, 127, "", str(error))

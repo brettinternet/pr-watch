@@ -269,6 +269,8 @@ class DispatchCaoTests(unittest.TestCase):
             input_root = Path(inputs)
             voice = input_root / "voice.md"
             voice.write_text("Voice.", encoding="utf-8")
+            task = input_root / "task.md"
+            task.write_text("Shared task.", encoding="utf-8")
             hook = input_root / "hook.sh"
             hook.write_text("#!/bin/sh\n", encoding="utf-8")
             hook.chmod(0o755)
@@ -280,6 +282,10 @@ class DispatchCaoTests(unittest.TestCase):
                         "@octocat",
                         "--instructions",
                         "Task.",
+                        "--instructions-file",
+                        str(task),
+                        "--voice-instructions",
+                        "Override.",
                         "--voice-instructions-file",
                         str(voice),
                         "--provider",
@@ -293,7 +299,11 @@ class DispatchCaoTests(unittest.TestCase):
             watcher = watch_owned_prs.OwnedPRWatcher(watcher_config)
             expected = instruction_policy.policy_hash(
                 profile="pr-watch-babysitter",
-                instructions="Task.\n\nVoice.",
+                instructions=(
+                    "Shared task.\n\nTask.\n\nVoice.\n\n"
+                    "Additional voice instructions (take precedence over shared voice instructions):\n"
+                    "Override."
+                ),
                 provider="mock",
                 reviewer="octocat",
                 post_mode="",
@@ -315,6 +325,10 @@ class DispatchCaoTests(unittest.TestCase):
                             "@octocat",
                             "--instructions",
                             "Task.",
+                            "--instructions-file",
+                            str(task),
+                            "--voice-instructions",
+                            "Override.",
                             "--voice-instructions-file",
                             str(voice),
                             "--provider",
@@ -339,6 +353,8 @@ class DispatchCaoTests(unittest.TestCase):
             input_root = Path(inputs)
             voice = input_root / "voice.md"
             voice.write_text("Voice.", encoding="utf-8")
+            task = input_root / "task.md"
+            task.write_text("Shared task.", encoding="utf-8")
             hook = input_root / "hook.sh"
             hook.write_text("#!/bin/sh\n", encoding="utf-8")
             hook.chmod(0o755)
@@ -352,6 +368,10 @@ class DispatchCaoTests(unittest.TestCase):
                         "octocat",
                         "--instructions",
                         "Task.",
+                        "--instructions-file",
+                        str(task),
+                        "--voice-instructions",
+                        "Override.",
                         "--voice-instructions-file",
                         str(voice),
                         "--provider",
@@ -369,7 +389,11 @@ class DispatchCaoTests(unittest.TestCase):
             watcher.set_policy_hash("octocat")
             expected = instruction_policy.policy_hash(
                 profile="pr-watch-reviewer",
-                instructions="Task.\n\nVoice.",
+                instructions=(
+                    "Shared task.\n\nTask.\n\nVoice.\n\n"
+                    "Additional voice instructions (take precedence over shared voice instructions):\n"
+                    "Override."
+                ),
                 provider="mock",
                 reviewer="octocat",
                 post_mode="approval",
@@ -393,6 +417,10 @@ class DispatchCaoTests(unittest.TestCase):
                             "acme/widgets",
                             "--instructions",
                             "Task.",
+                            "--instructions-file",
+                            str(task),
+                            "--voice-instructions",
+                            "Override.",
                             "--voice-instructions-file",
                             str(voice),
                             "--provider",

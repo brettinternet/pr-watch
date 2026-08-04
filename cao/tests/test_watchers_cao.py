@@ -49,6 +49,52 @@ class WatchersCaoTests(unittest.TestCase):
         self.assertIn("default: opencode", watch_review_requests.USAGE)
         self.assertIn("default: opencode", watch_owned_prs.USAGE)
 
+    def test_watchers_merge_instruction_sources_and_voice_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task_file = root / "task.md"
+            task_file.write_text("Shared task instructions.\n", encoding="utf-8")
+            voice_file = root / "voice.md"
+            voice_file.write_text("Shared voice instructions.\n", encoding="utf-8")
+            common = {
+                "PR_WATCH_VOICE_INSTRUCTIONS": "Inline voice instructions.",
+                "PR_WATCH_VOICE_INSTRUCTIONS_FILE": str(voice_file),
+            }
+            with mock.patch.dict(
+                os.environ,
+                common
+                | {
+                    "PR_WATCH_INSTRUCTIONS": "Inline task instructions.",
+                    "PR_WATCH_INSTRUCTIONS_FILE": str(task_file),
+                },
+                clear=True,
+            ):
+                review = watch_review_requests.parse_args(["--repo", "acme/widgets"])
+            with mock.patch.dict(
+                os.environ,
+                common
+                | {
+                    "PR_WATCH_BABYSIT_INSTRUCTIONS": "Inline task instructions.",
+                    "PR_WATCH_BABYSIT_INSTRUCTIONS_FILE": str(task_file),
+                },
+                clear=True,
+            ):
+                babysit = watch_owned_prs.parse_args(["--all-repositories"])
+
+        expected_task = "Shared task instructions.\n\nInline task instructions."
+        expected_voice = (
+            "Shared voice instructions.\n\n"
+            "Additional voice instructions (take precedence over shared voice instructions):\n"
+            "Inline voice instructions."
+        )
+        assert review is not None
+        self.assertEqual(review["instructions"], expected_task)
+        self.assertEqual(review["voice_instructions"], expected_voice)
+        self.assertEqual(review["voice_instructions_inline"], "Inline voice instructions.")
+        self.assertEqual(babysit["instructions"], expected_task)
+        self.assertEqual(babysit["voice_instructions"], expected_voice)
+        self.assertEqual(babysit["voice_instructions_inline"], "Inline voice instructions.")
+
 
     def test_watchers_select_pushover_hook_when_credentials_are_paired(self) -> None:
         environment = {
@@ -105,15 +151,67 @@ class WatchersCaoTests(unittest.TestCase):
                 subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": "head-seven", "reviews": []}), ""),
                 subprocess.CompletedProcess([], 0, "", ""),
             ]
-            with mock.patch.object(watch_review_requests, "cao_root", return_value=Path(fixture)), mock.patch.object(
-                watcher, "run_command", side_effect=responses
-            ) as run:
+            inherited_instructions = {
+                "PR_WATCH_INSTRUCTIONS": "inherited inline instructions",
+                "PR_WATCH_INSTRUCTIONS_FILE": "inherited-task.md",
+                "PR_WATCH_VOICE_INSTRUCTIONS": "inherited voice instructions",
+                "PR_WATCH_VOICE_INSTRUCTIONS_FILE": "inherited-voice.md",
+            }
+            with mock.patch.dict(os.environ, inherited_instructions), mock.patch.object(
+                watch_review_requests, "cao_root", return_value=Path(fixture)
+            ), mock.patch.object(watcher, "run_command", side_effect=responses) as run:
                 self.assertEqual(watcher.run(), 0)
             dispatch_command = run.call_args_list[-1].args[0]
             self.assertEqual(dispatch_command[0], str(Path(fixture) / "scripts" / "dispatch-review.sh"))
             self.assertNotIn("--target", dispatch_command)
+            dispatch_environment = run.call_args_list[-1].kwargs["env"]
+            for name in (
+                "PR_WATCH_INSTRUCTIONS",
+                "PR_WATCH_INSTRUCTIONS_FILE",
+                "PR_WATCH_VOICE_INSTRUCTIONS",
+                "PR_WATCH_VOICE_INSTRUCTIONS_FILE",
+            ):
+                self.assertNotIn(name, dispatch_environment)
             events = [json.loads(line) for line in (Path(state) / "events.jsonl").read_text(encoding="utf-8").splitlines()]
             self.assertEqual(events[0]["event"], "discovered")
+
+    def test_owned_dispatch_clears_merged_instruction_environment(self) -> None:
+        pr_url = "https://github.com/acme/widgets/pull/7"
+        details = {
+            "state": "OPEN",
+            "author": {"login": "octocat"},
+            "headRepository": {"nameWithOwner": "acme/widgets"},
+            "headRefName": "feature",
+            "headRefOid": "head-seven",
+        }
+        with tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as fixture:
+            with mock.patch.dict(os.environ, {}, clear=True):
+                config = watch_owned_prs.parse_args(["--all-repositories", "--state-dir", state])
+            watcher = watch_owned_prs.OwnedPRWatcher(config)
+            responses = [
+                subprocess.CompletedProcess([], 0, "octocat\n", ""),
+                subprocess.CompletedProcess([], 0, pr_url + "\n", ""),
+                subprocess.CompletedProcess([], 0, json.dumps(details), ""),
+                subprocess.CompletedProcess([], 0, "", ""),
+            ]
+            inherited_instructions = {
+                "PR_WATCH_BABYSIT_INSTRUCTIONS": "inherited inline instructions",
+                "PR_WATCH_BABYSIT_INSTRUCTIONS_FILE": "inherited-task.md",
+                "PR_WATCH_VOICE_INSTRUCTIONS": "inherited voice instructions",
+                "PR_WATCH_VOICE_INSTRUCTIONS_FILE": "inherited-voice.md",
+            }
+            with mock.patch.dict(os.environ, inherited_instructions), mock.patch.object(
+                watch_owned_prs, "cao_root", return_value=Path(fixture)
+            ), mock.patch.object(watcher, "run_command", side_effect=responses) as run:
+                self.assertTrue(watcher.dispatch_once())
+            dispatch_environment = run.call_args_list[-1].kwargs["env"]
+            for name in (
+                "PR_WATCH_BABYSIT_INSTRUCTIONS",
+                "PR_WATCH_BABYSIT_INSTRUCTIONS_FILE",
+                "PR_WATCH_VOICE_INSTRUCTIONS",
+                "PR_WATCH_VOICE_INSTRUCTIONS_FILE",
+            ):
+                self.assertNotIn(name, dispatch_environment)
 
     def test_record_event_only_writes_local_jsonl(self) -> None:
         with tempfile.TemporaryDirectory() as state:

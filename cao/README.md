@@ -141,6 +141,8 @@ task cao:state:clear
 
 [`example.env`](example.env) is the complete CAO configuration reference. Keep credentials and `cao/.env` untracked.
 
+`PR_WATCH_INSTRUCTIONS_FILE` is composed before `PR_WATCH_INSTRUCTIONS`; the inline value therefore takes precedence. The babysitter equivalents are `PR_WATCH_BABYSIT_INSTRUCTIONS_FILE` and `PR_WATCH_BABYSIT_INSTRUCTIONS`. `PR_WATCH_VOICE_INSTRUCTIONS_FILE` supplies shared voice rules for both pipelines, while `PR_WATCH_VOICE_INSTRUCTIONS` is appended afterward under an explicit precedence marker. The corresponding `--instructions`, `--instructions-file`, `--voice-instructions`, and `--voice-instructions-file` options follow the same order.
+
 Set `PR_WATCH_HOOK` to an executable for lifecycle notifications. When both `PUSHOVER_TOKEN` and `PUSHOVER_USER_KEY` are set, CAO selects `scripts/pushover-hook.sh` automatically. The selected hook is propagated to dispatch, approval-requested, reviewed, babysit-ready, and babysit-blocked events.
 
 ## Troubleshooting

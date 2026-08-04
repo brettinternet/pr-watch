@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import cast
 
 from cao_env import cao_root, default_state_dir, map_provider, resolve_notification_hook
-from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instruction_text, policy_hash, read_voice_instructions
+from instruction_policy import (
+    DEFAULT_VOICE_INSTRUCTIONS_FILE,
+    compose_instruction_text,
+    compose_task_instructions,
+    compose_voice_instructions,
+    policy_hash,
+)
 from watch_review_requests import env_default
 from watcher_runtime import PollingWatcher, blocklist_qualifiers, parse_blocklists
 
@@ -35,7 +41,8 @@ Options:
   --block-user USER          Exclude PR author (repeatable; PR_WATCH_BLOCKED_USERS)
   --block-repo OWNER/REPO    Exclude repository (repeatable; PR_WATCH_BLOCKED_REPOSITORIES)
   --instructions TEXT        Additional babysitting instructions (PR_WATCH_BABYSIT_INSTRUCTIONS)
-  --instructions-file PATH   Read additional instructions from a file
+  --instructions-file PATH   Read shared babysitting instructions from a file (PR_WATCH_BABYSIT_INSTRUCTIONS_FILE)
+  --voice-instructions TEXT  Additional voice instructions (PR_WATCH_VOICE_INSTRUCTIONS)
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH                Executable notification hook (PR_WATCH_HOOK)
   --provider NAME            opencode, claude, codex, or mock (PR_WATCH_PROVIDER; default: opencode)
@@ -59,6 +66,7 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         "search_query": env.get("PR_WATCH_BABYSIT_SEARCH_QUERY", ""),
         "instructions": env_default("PR_WATCH_BABYSIT_INSTRUCTIONS"),
         "instructions_file": env_default("PR_WATCH_BABYSIT_INSTRUCTIONS_FILE"),
+        "voice_instructions_inline": env_default("PR_WATCH_VOICE_INSTRUCTIONS"),
         "voice_instructions_file": env_default(
             "PR_WATCH_VOICE_INSTRUCTIONS_FILE", str(DEFAULT_VOICE_INSTRUCTIONS_FILE)
         ),
@@ -76,6 +84,7 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         "--search-query": "search_query",
         "--instructions": "instructions",
         "--instructions-file": "instructions_file",
+        "--voice-instructions": "voice_instructions_inline",
         "--voice-instructions-file": "voice_instructions_file",
         "--hook": "hook",
         "--provider": "provider",
@@ -132,15 +141,8 @@ def parse_args(argv: list[str]) -> dict[str, object]:
             config["repository"] = config["user"] = ""
         elif option == "--user":
             config["repository"] = config["organization"] = ""
-        elif option == "--instructions":
-            config["instructions_file"] = ""
-        elif option == "--instructions-file":
-            config["instructions"] = ""
         index += 2
 
-    if config["instructions"] and config["instructions_file"]:
-        print("--instructions and --instructions-file cannot be used together.", file=sys.stderr)
-        raise SystemExit(2)
     try:
         config["blocklists"] = parse_blocklists(
             organizations=cli_blocklists["organizations"],
@@ -151,17 +153,20 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         print(str(error), file=sys.stderr)
         raise SystemExit(2)
     instructions_file = str(config["instructions_file"])
-    if instructions_file:
-        path = Path(instructions_file)
-        if not path.is_file() or not os.access(path, os.R_OK):
-            print(f"Instructions file is not readable: {instructions_file}", file=sys.stderr)
-            raise SystemExit(2)
-        config["instructions"] = path.read_text().rstrip("\n")
-    elif not config["instructions"]:
-        config["instructions"] = "Keep CI green and address valid review feedback with minimal, tested fixes."
+    try:
+        config["instructions"] = compose_task_instructions(
+            str(config["instructions"]),
+            instructions_file,
+            "Keep CI green and address valid review feedback with minimal, tested fixes.",
+        )
+    except (OSError, UnicodeError):
+        print(f"Instructions file is not readable: {instructions_file}", file=sys.stderr)
+        raise SystemExit(2)
     voice_instructions_file = str(config["voice_instructions_file"])
     try:
-        config["voice_instructions"] = read_voice_instructions(voice_instructions_file)
+        config["voice_instructions"] = compose_voice_instructions(
+            voice_instructions_file, str(config["voice_instructions_inline"])
+        )
     except (OSError, UnicodeError):
         print(f"Voice instructions file is not readable: {voice_instructions_file}", file=sys.stderr)
         raise SystemExit(2)
@@ -292,6 +297,8 @@ class OwnedPRWatcher(PollingWatcher):
                 "--pr", pr_url,
                 "--reviewer", str(self.config["reviewer"]),
                 "--instructions", str(self.config["instructions"]),
+                "--voice-instructions",
+                str(self.config.get("voice_instructions_inline", "")),
                 "--voice-instructions-file",
                 str(self.config.get("voice_instructions_file", DEFAULT_VOICE_INSTRUCTIONS_FILE)),
                 "--provider", str(self.config["provider"]),
@@ -301,8 +308,18 @@ class OwnedPRWatcher(PollingWatcher):
             if self.config["hook"]:
                 args += ["--hook", str(self.config["hook"])]
             self.announce_dispatch("babysitter", pr_url)
-
-            result = self.run_command([str(cao_root() / "scripts" / "dispatch-babysit.sh")] + args)
+            dispatch_environment = dict(os.environ)
+            for name in (
+                "PR_WATCH_BABYSIT_INSTRUCTIONS",
+                "PR_WATCH_BABYSIT_INSTRUCTIONS_FILE",
+                "PR_WATCH_VOICE_INSTRUCTIONS",
+                "PR_WATCH_VOICE_INSTRUCTIONS_FILE",
+            ):
+                dispatch_environment.pop(name, None)
+            result = self.run_command(
+                [str(cao_root() / "scripts" / "dispatch-babysit.sh")] + args,
+                env=dispatch_environment,
+            )
             if result.returncode:
                 self.write_heartbeat("failure", f"Babysitter dispatch failed for {pr_url}")
                 return False

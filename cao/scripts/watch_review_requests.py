@@ -16,8 +16,9 @@ from cao_env import cao_root, default_state_dir, resolve_notification_hook
 from instruction_policy import (
     DEFAULT_VOICE_INSTRUCTIONS_FILE,
     compose_instruction_text,
+    compose_task_instructions,
+    compose_voice_instructions,
     policy_hash,
-    read_voice_instructions,
 )
 from review_safety import (
     SafetyError,
@@ -52,7 +53,8 @@ Options:
   --block-user USER         Exclude PR author (repeatable; PR_WATCH_BLOCKED_USERS)
   --block-repo OWNER/REPO   Exclude repository (repeatable; PR_WATCH_BLOCKED_REPOSITORIES)
   --instructions TEXT       Additional review instructions (PR_WATCH_INSTRUCTIONS)
-  --instructions-file PATH  Read additional review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
+  --instructions-file PATH  Read shared review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
+  --voice-instructions TEXT Additional voice instructions (PR_WATCH_VOICE_INSTRUCTIONS)
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH               Executable notification hook (PR_WATCH_HOOK)
   --provider NAME           opencode, claude, codex, or mock (PR_WATCH_PROVIDER; default: opencode)
@@ -87,6 +89,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "search_query": env.get("PR_WATCH_SEARCH_QUERY", ""),
         "instructions": env_default("PR_WATCH_INSTRUCTIONS"),
         "instructions_file": env_default("PR_WATCH_INSTRUCTIONS_FILE"),
+        "voice_instructions_inline": env_default("PR_WATCH_VOICE_INSTRUCTIONS"),
         "voice_instructions_file": env_default(
             "PR_WATCH_VOICE_INSTRUCTIONS_FILE", str(DEFAULT_VOICE_INSTRUCTIONS_FILE)
         ),
@@ -107,6 +110,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "--repo": "repository", "--org": "organization", "--user": "user",
         "--review-requested": "review_requested", "--search-query": "search_query",
         "--instructions": "instructions", "--instructions-file": "instructions_file",
+        "--voice-instructions": "voice_instructions_inline",
         "--voice-instructions-file": "voice_instructions_file",
         "--hook": "hook", "--provider": "provider",
         "--post-mode": "post_mode",
@@ -175,10 +179,6 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
             config["repository"] = config["user"] = ""
         elif arg == "--user":
             config["repository"] = config["organization"] = ""
-        elif arg == "--instructions":
-            config["instructions_file"] = ""
-        elif arg == "--instructions-file":
-            config["instructions"] = ""
         elif arg == "--timeout":
             config["timeout_minutes"] = ""
         elif arg == "--timeout-minutes":
@@ -188,9 +188,6 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         elif arg == "--jitter-minutes":
             config["jitter_seconds"] = ""
         i += 2
-    if config["instructions"] and config["instructions_file"]:
-        print("--instructions and --instructions-file cannot be used together.", file=sys.stderr)
-        raise SystemExit(2)
     try:
         config["blocklists"] = parse_blocklists(
             organizations=cli_blocklists["organizations"],
@@ -201,17 +198,20 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         print(str(error), file=sys.stderr)
         raise SystemExit(2)
     instructions_file = str(config["instructions_file"])
-    if instructions_file:
-        path = Path(instructions_file)
-        if not path.is_file() or not os.access(path, os.R_OK):
-            print(f"Instructions file is not readable: {instructions_file}", file=sys.stderr)
-            raise SystemExit(2)
-        config["instructions"] = path.read_text().rstrip("\n")
-    elif not config["instructions"]:
-        config["instructions"] = "Review for correctness, security, regressions, and missing tests."
+    try:
+        config["instructions"] = compose_task_instructions(
+            str(config["instructions"]),
+            instructions_file,
+            "Review for correctness, security, regressions, and missing tests.",
+        )
+    except (OSError, UnicodeError):
+        print(f"Instructions file is not readable: {instructions_file}", file=sys.stderr)
+        raise SystemExit(2)
     voice_instructions_file = str(config["voice_instructions_file"])
     try:
-        config["voice_instructions"] = read_voice_instructions(voice_instructions_file)
+        config["voice_instructions"] = compose_voice_instructions(
+            voice_instructions_file, str(config["voice_instructions_inline"])
+        )
     except (OSError, UnicodeError):
         print(f"Voice instructions file is not readable: {voice_instructions_file}", file=sys.stderr)
         raise SystemExit(2)
@@ -553,6 +553,8 @@ class ReviewRequestWatcher(PollingWatcher):
             dispatch_args = [
                 "--pr", pr_url,
                 "--instructions", str(self.config["instructions"]),
+                "--voice-instructions",
+                str(self.config.get("voice_instructions_inline", "")),
                 "--voice-instructions-file",
                 str(self.config.get("voice_instructions_file", DEFAULT_VOICE_INSTRUCTIONS_FILE)),
                 "--provider", str(self.config["provider"]),
@@ -573,8 +575,18 @@ class ReviewRequestWatcher(PollingWatcher):
             else:
                 dispatch_args += ["--user", self.user]
             self.announce_dispatch("review", pr_url)
-
-            result = self.run_command([str(cao_root() / "scripts" / "dispatch-review.sh")] + dispatch_args)
+            dispatch_environment = dict(os.environ)
+            for name in (
+                "PR_WATCH_INSTRUCTIONS",
+                "PR_WATCH_INSTRUCTIONS_FILE",
+                "PR_WATCH_VOICE_INSTRUCTIONS",
+                "PR_WATCH_VOICE_INSTRUCTIONS_FILE",
+            ):
+                dispatch_environment.pop(name, None)
+            result = self.run_command(
+                [str(cao_root() / "scripts" / "dispatch-review.sh")] + dispatch_args,
+                env=dispatch_environment,
+            )
             if result.returncode == 75:
                 self.record_event("skipped", pr_url, head_oid, "Hourly review dispatch budget exhausted")
                 break
