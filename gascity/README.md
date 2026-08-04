@@ -494,7 +494,6 @@ Run `task` to list commands.
 | `task gascity:babysit:watch -- --minutes N`          | Grant a bounded owned-PR discovery lease.                   |
 | `task gascity:notify -- [OPTIONS]`                   | Exercise the notification path directly.                    |
 | `task gascity:state:clear`                           | Remove the repository's `.pr-watch` state.                  |
-| `task gascity:city:check`                            | Validate Gas City configuration and formatting.             |
 | `task gascity:test`                                  | Run watcher and status integration tests.                   |
 
 For complete script-level options:
