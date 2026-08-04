@@ -6,6 +6,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -227,20 +228,21 @@ def reserve_dispatch_and_issue_authorization(
         try:
             budget = json.loads(budget_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            budget = {}
+            budget = {"last_reserved_at": current - RATE_LIMIT_SECONDS}
         except json.JSONDecodeError as exc:
             raise SafetyError("Review dispatch budget is malformed") from exc
         except OSError as exc:
             raise SafetyError("Review dispatch budget could not be read") from exc
         if not isinstance(budget, dict):
             raise SafetyError("Review dispatch budget must be an object")
-        previous = budget.get("last_reserved_at")
-        if previous is not None and (isinstance(previous, bool) or not isinstance(previous, (int, float))):
+        if "last_reserved_at" not in budget:
+            raise SafetyError("Review dispatch budget has no timestamp")
+        previous = budget["last_reserved_at"]
+        if isinstance(previous, bool) or not isinstance(previous, (int, float)) or not math.isfinite(previous):
             raise SafetyError("Review dispatch budget has an invalid timestamp")
-        if isinstance(previous, (int, float)):
-            elapsed = current - float(previous)
-            if elapsed < RATE_LIMIT_SECONDS:
-                raise RateLimitError("Review dispatch rate limit: at most one attempt per rolling hour")
+        elapsed = current - float(previous)
+        if elapsed < RATE_LIMIT_SECONDS:
+            raise RateLimitError("Review dispatch rate limit: at most one attempt per rolling hour")
         _atomic_write(budget_path, {"last_reserved_at": current})
         token = secrets.token_urlsafe(32)
         auth_path = directory / "review-authorizations.json"
