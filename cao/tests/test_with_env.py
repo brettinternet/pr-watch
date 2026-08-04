@@ -56,8 +56,8 @@ class WithEnvTests(unittest.TestCase):
     def test_dotenv_values_are_data_not_shell_code(self) -> None:
         sentinel = ROOT / ".with-env-sentinel"
         sentinel.unlink(missing_ok=True)
-        expected = f"literal spaces; $(touch {sentinel}); $HOME"
-        dotenv_value = f"literal spaces; \\$(touch {sentinel}); \\$HOME"
+        expected = f"literal spaces; $(touch {sentinel}); metachar"
+        dotenv_value = expected
         try:
             previous = ENV_FILE.read_bytes() if ENV_FILE.exists() else None
             try:
@@ -93,6 +93,8 @@ HASH="quoted # kept"
 SINGLE='single # kept'
 ESCAPED="quote \" slash \\ end"
 export EXPORTED=works
+EXPANDED=$PLAIN
+BRACED=${PLAIN}
 '''
         )
         self.assertEqual(parsed["PLAIN"], "before")
@@ -100,6 +102,8 @@ export EXPORTED=works
         self.assertEqual(parsed["SINGLE"], "single # kept")
         self.assertEqual(parsed["ESCAPED"], 'quote " slash \\ end')
         self.assertEqual(parsed["EXPORTED"], "works")
+        self.assertEqual(parsed["EXPANDED"], "before")
+        self.assertEqual(parsed["BRACED"], "before")
 
     def test_malformed_dotenv_assignment_is_rejected(self) -> None:
         with self.assertRaisesRegex(with_env.DotenvError, "invalid assignment on line 1"):

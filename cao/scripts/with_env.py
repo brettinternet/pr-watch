@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Mapping, NoReturn
 
 _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)[ \t\v\f\r]*(=|:)(.*)$")
-_VARIABLE = re.compile(r"(\\)?(\$)(\()?\{?([A-Z0-9_]+)?\}?")
+_VARIABLE = re.compile(r"(\\)?\$(?:\{([A-Z0-9_]+)\}|([A-Z0-9_]+))")
 _ESCAPE = re.compile(r"\\.")
 _UNESCAPE = re.compile(r"\\([^$])")
 
@@ -18,12 +18,10 @@ class DotenvError(ValueError):
 
 def _expand_variables(value: str, variables: Mapping[str, str]) -> str:
     def replace(match: re.Match[str]) -> str:
-        if match.group(1) == "\\" or match.group(3) == "(":
+        if match.group(1) == "\\":
             return match.group(0)[1:]
-        name = match.group(4)
-        if not name:
-            return match.group(0)
-        return variables.get(name, os.environ.get(name, ""))
+        name = match.group(2) or match.group(3)
+        return variables.get(name, os.environ.get(name, "")) if name else match.group(0)
 
     return _VARIABLE.sub(replace, value)
 
