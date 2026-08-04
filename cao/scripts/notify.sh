@@ -54,7 +54,7 @@ if [[ $event == reviewed || $event == babysit-ready || $event == babysit-blocked
   if [[ -z $head_oid ]] && command -v gh >/dev/null 2>&1; then
     head_oid=$(gh pr view "$pr_url" --json headRefOid --jq .headRefOid 2>/dev/null || true)
   fi
-  python3 - "$state_dir/events.jsonl" "$event" "$pr_url" "$head_oid" "$hook" <<'PY'
+  if python3 - "$state_dir/events.jsonl" "$event" "$pr_url" "$head_oid" "$hook" <<'PY'
 import fcntl
 import json
 import os
@@ -81,8 +81,7 @@ with lock_path.open("a+", encoding="utf-8") as lock:
                 and record.get("head_oid") == head_oid
                 and record.get("notification") == "succeeded"
             ):
-                print("existing")
-                raise SystemExit
+                raise SystemExit(3)
 
     if hook:
         if not os.access(hook, os.X_OK):
@@ -109,9 +108,16 @@ with lock_path.open("a+", encoding="utf-8") as lock:
     }
     with path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(record, separators=(",", ":")) + "\n")
-    print("appended")
 PY
-  exit 0
+  then
+    :
+  else
+    status=$?
+    if (( status == 3 )); then
+      exit 0
+    fi
+    exit "$status"
+  fi
 fi
 
 if [[ -z $hook ]]; then
