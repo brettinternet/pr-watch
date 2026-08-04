@@ -19,9 +19,8 @@ class ReviewReversalTests(unittest.TestCase):
     def completed(self, returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess([], returncode, stdout, stderr)
 
-    def test_rejects_missing_or_invalid_review_id_before_github_calls(self) -> None:
+    def test_rejects_invalid_review_id_before_github_calls(self) -> None:
         with mock.patch.object(revert_review.subprocess, "run") as run:
-            self.assertEqual(revert_review.main(["--pr", PR]), 2)
             self.assertEqual(revert_review.main(["--pr", PR, "--review-id", "0"]), 2)
             self.assertEqual(revert_review.main(["--pr", PR, "--review-id", "nope"]), 2)
         run.assert_not_called()
@@ -44,6 +43,35 @@ class ReviewReversalTests(unittest.TestCase):
                 2,
             )
         run.assert_not_called()
+
+    def test_selects_latest_active_review_by_authenticated_user(self) -> None:
+        viewer = self.completed(stdout='{"login":"brett"}')
+        pages = self.completed(
+            stdout=json.dumps(
+                [
+                    [{"id": 10, "user": {"login": "other"}, "state": "APPROVED"}],
+                    [
+                        {"id": 11, "user": {"login": "brett"}, "state": "DISMISSED"},
+                        {"id": 12, "user": {"login": "brett"}, "state": "COMMENTED"},
+                    ],
+                ]
+            )
+        )
+        review = self.completed(stdout=json.dumps({"id": 12, "user": {"login": "brett"}, "state": "COMMENTED"}))
+        comments = self.completed(stdout="[]")
+        dismissed = self.completed(stdout=json.dumps({"id": 12, "state": "DISMISSED"}))
+        verified = self.completed(stdout=json.dumps({"id": 12, "user": {"login": "brett"}, "state": "DISMISSED"}))
+        with mock.patch.object(revert_review.subprocess, "run", side_effect=[viewer, pages, review, comments, dismissed, verified]) as run:
+            self.assertEqual(revert_review.main(["--pr", PR]), 0)
+        self.assertEqual(run.call_args_list[1].args[0], ["gh", "api", "--paginate", "--slurp", "repos/acme/widgets/pulls/7/reviews"])
+        self.assertEqual(run.call_args_list[2].args[0], ["gh", "api", "repos/acme/widgets/pulls/7/reviews/12"])
+
+    def test_refuses_automatic_selection_without_an_active_authenticated_review(self) -> None:
+        viewer = self.completed(stdout='{"login":"brett"}')
+        pages = self.completed(stdout=json.dumps([[{"id": 11, "user": {"login": "brett"}, "state": "DISMISSED"}]]))
+        with mock.patch.object(revert_review.subprocess, "run", side_effect=[viewer, pages]) as run:
+            self.assertEqual(revert_review.main(["--pr", PR]), 1)
+        self.assertEqual(len(run.call_args_list), 2)
 
     def test_refuses_review_by_another_user_before_writes(self) -> None:
         viewer = self.completed(stdout='{"login":"brett"}')

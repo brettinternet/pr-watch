@@ -11,8 +11,9 @@ from typing import Any
 from review_safety import SafetyError, authenticated_login, canonicalize_pr_url
 
 DEFAULT_REASON = "Automated review retracted."
-USAGE = "Usage: scripts/revert-review.sh --pr URL --review-id ID [--reason TEXT]"
-SUBMITTED_STATES = {"APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"}
+USAGE = "Usage: scripts/revert-review.sh --pr URL [--review-id ID] [--reason TEXT]"
+ACTIVE_STATES = {"PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED"}
+SUBMITTED_STATES = ACTIVE_STATES | {"DISMISSED"}
 
 
 class ReversalError(RuntimeError):
@@ -29,7 +30,7 @@ def _endpoint(canonical: str, suffix: str = "") -> str:
     return f"repos/{repository}/pulls/{number}{suffix}"
 
 
-def _parse_args(argv: list[str]) -> tuple[str, int, str] | None:
+def _parse_args(argv: list[str]) -> tuple[str, int | None, str] | None:
     values = {"pr_url": "", "review_id": "", "reason": DEFAULT_REASON}
     names = {"--pr": "pr_url", "--review-id": "review_id", "--reason": "reason"}
     seen: set[str] = set()
@@ -52,13 +53,16 @@ def _parse_args(argv: list[str]) -> tuple[str, int, str] | None:
         values[name] = value
         seen.add(name)
         index += 2
-    if not values["pr_url"] or not values["review_id"]:
+    if not values["pr_url"]:
         raise ReversalError(USAGE)
+    raw_review_id = values["review_id"]
+    if not raw_review_id:
+        return values["pr_url"], None, values["reason"]
     try:
-        review_id = int(values["review_id"])
+        review_id = int(raw_review_id)
     except ValueError as exc:
         raise ReversalError("--review-id must be a positive integer") from exc
-    if review_id < 1 or str(review_id) != values["review_id"]:
+    if review_id < 1 or str(review_id) != raw_review_id:
         raise ReversalError("--review-id must be a positive integer")
     return values["pr_url"], review_id, values["reason"]
 
@@ -79,15 +83,43 @@ def _json_response(result: subprocess.CompletedProcess[str], description: str) -
         raise ReversalError(f"GitHub returned malformed JSON while attempting to {description}") from exc
 
 
-def _review(value: Any, review_id: int) -> tuple[str, str]:
-    if not isinstance(value, dict) or value.get("id") != review_id:
-        raise ReversalError("GitHub returned a malformed review")
-    user = value.get("user")
+def _review_fields(value: Any) -> tuple[int, str, str]:
+    identifier = value.get("id") if isinstance(value, dict) else None
+    user = value.get("user") if isinstance(value, dict) else None
     login = user.get("login") if isinstance(user, dict) else None
-    state = value.get("state")
-    if not isinstance(login, str) or not login or not isinstance(state, str) or not state:
+    state = value.get("state") if isinstance(value, dict) else None
+    if (
+        not isinstance(identifier, int)
+        or isinstance(identifier, bool)
+        or identifier < 1
+        or not isinstance(login, str)
+        or not login
+        or not isinstance(state, str)
+        or not state
+    ):
         raise ReversalError("GitHub returned a malformed review")
-    return login, state.upper()
+    return identifier, login, state.upper()
+
+
+def _review(value: Any, review_id: int) -> tuple[str, str]:
+    identifier, login, state = _review_fields(value)
+    if identifier != review_id:
+        raise ReversalError("GitHub returned a malformed review")
+    return login, state
+
+
+def _latest_active_review(value: Any, viewer_login: str) -> int:
+    if not isinstance(value, list) or not all(isinstance(page, list) for page in value):
+        raise ReversalError("GitHub returned malformed pull-request reviews")
+    selected: int | None = None
+    for page in value:
+        for review in page:
+            identifier, login, state = _review_fields(review)
+            if login.lower() == viewer_login.lower() and state in ACTIVE_STATES:
+                selected = identifier
+    if selected is None:
+        raise ReversalError("No active review by the authenticated GitHub user was found")
+    return selected
 
 
 def _comment_ids(value: Any) -> list[int]:
@@ -118,6 +150,13 @@ def main(argv: list[str]) -> int:
 
         viewer = _json_response(_run(["gh", "api", "user"]), "read the authenticated GitHub user")
         viewer_login = authenticated_login(json.dumps(viewer))
+        if review_id is None:
+            reviews = _json_response(
+                _run(["gh", "api", "--paginate", "--slurp", f"{endpoint}/reviews"]),
+                "list pull-request reviews",
+            )
+            review_id = _latest_active_review(reviews, viewer_login)
+            print(f"Selected latest active review {review_id}.")
         review_result = _run(["gh", "api", f"{endpoint}/reviews/{review_id}"])
         author, state = _review(_json_response(review_result, "read the pull-request review"), review_id)
         if author.lower() != viewer_login.lower():
