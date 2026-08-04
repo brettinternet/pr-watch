@@ -38,13 +38,13 @@ Options:
   --instructions-file PATH   Read additional instructions from a file
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH                Executable notification hook (PR_WATCH_HOOK)
-  --provider NAME            claude, codex, or mock (PR_WATCH_PROVIDER; default: codex)
+  --provider NAME            opencode, claude, codex, or mock (PR_WATCH_PROVIDER; default: opencode)
   --state-dir PATH           Local state (default: cao/.pr-watch/owned-prs)
   -h, --help                 Show this help
 
 The babysitter itself keeps working until CI and feedback are clear and, when
 a reviewer is supplied, that exact reviewer approves. It never merges the PR.
-CAO has no `omp` provider; use claude, codex, or mock.
+CAO has no `omp` provider; use opencode, claude, codex, or mock.
 """
 
 
@@ -63,7 +63,7 @@ def parse_args(argv: list[str]) -> dict[str, object]:
             "PR_WATCH_VOICE_INSTRUCTIONS_FILE", str(DEFAULT_VOICE_INSTRUCTIONS_FILE)
         ),
         "hook": env_default("PR_WATCH_HOOK"),
-        "provider": env_default("PR_WATCH_PROVIDER", "codex"),
+        "provider": env_default("PR_WATCH_PROVIDER", "opencode"),
         "state_dir": env_default("PR_WATCH_BABYSIT_STATE_DIR", str(default_state_dir("owned-prs"))),
         "blocklists": {},
     }

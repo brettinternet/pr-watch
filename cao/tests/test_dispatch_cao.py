@@ -32,6 +32,19 @@ class DispatchCaoTests(unittest.TestCase):
             values, code = dispatch_babysit.parse_args(["--provider", "omp"])
             self.assertIsNone(values)
             self.assertEqual(code, 2)
+    def test_dispatch_defaults_and_help_use_opencode(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            review_values, review_code = dispatch_review.parse_args([])
+            babysit_values, babysit_code = dispatch_babysit.parse_args([])
+        self.assertEqual(review_code, 0)
+        self.assertEqual(babysit_code, 0)
+        assert review_values is not None
+        assert babysit_values is not None
+        self.assertEqual(review_values["provider"], "opencode")
+        self.assertEqual(babysit_values["provider"], "opencode")
+        self.assertIn("default: opencode", dispatch_review.USAGE)
+        self.assertIn("default: opencode", dispatch_babysit.USAGE)
+
 
     def test_review_launch_uses_fixed_profile_provider_workdir_and_records_session(self) -> None:
         with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:

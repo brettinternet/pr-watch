@@ -46,12 +46,12 @@ Options:
   --instructions-file PATH Read additional instructions from a file
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH              Executable notification hook
-  --provider NAME          claude, codex, or mock (default: codex)
+  --provider NAME          opencode, claude, codex, or mock (default: opencode)
   --state-dir PATH         Local state (default: cao/.pr-watch/owned-prs)
   --head-oid OID           Initial PR head for durable dispatch evidence
   -h, --help               Show this help
 
-CAO has no `omp` provider; use claude, codex, or mock.
+CAO has no `omp` provider; use opencode, claude, codex, or mock.
 """
 
 
@@ -64,7 +64,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "voice_instructions_file": os.environ.get("PR_WATCH_VOICE_INSTRUCTIONS_FILE")
         or str(DEFAULT_VOICE_INSTRUCTIONS_FILE),
         "hook": os.environ.get("PR_WATCH_HOOK", ""),
-        "provider": os.environ.get("PR_WATCH_PROVIDER") or "codex",
+        "provider": os.environ.get("PR_WATCH_PROVIDER") or "opencode",
         "state_dir": os.environ.get("PR_WATCH_BABYSIT_STATE_DIR") or str(default_state_dir("owned-prs")),
         "head_oid": os.environ.get("PR_WATCH_HEAD_OID", ""),
     }

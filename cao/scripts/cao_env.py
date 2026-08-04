@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 PROVIDER_MAP: dict[str, str] = {
+    "opencode": "opencode_cli",
     "claude": "claude_code",
     "codex": "codex",
     "mock": "mock_cli",

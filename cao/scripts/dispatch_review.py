@@ -64,7 +64,7 @@ Options:
   --instructions-file PATH Read additional review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH              Executable notification hook (PR_WATCH_HOOK)
-  --provider NAME          claude, codex, or mock (PR_WATCH_PROVIDER; default: codex)
+  --provider NAME          opencode, claude, codex, or mock (PR_WATCH_PROVIDER; default: opencode)
   --post-mode MODE         auto or approval (PR_WATCH_REVIEW_POST_MODE; default: auto)
   --state-dir PATH         Local event state (default: cao/.pr-watch/review-requests)
   --head-oid OID           Head revision for durable dispatch evidence
@@ -75,7 +75,7 @@ Options:
   --all-repositories       Explicitly allow any repository (CLI-only; no configured scope)
   -h, --help               Show this help
 
-CAO has no `omp` provider; use claude, codex, or mock.
+CAO has no `omp` provider; use opencode, claude, codex, or mock.
 """
 
 
@@ -96,7 +96,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
             "PR_WATCH_VOICE_INSTRUCTIONS_FILE", str(DEFAULT_VOICE_INSTRUCTIONS_FILE)
         ),
         "hook": os.environ.get("PR_WATCH_HOOK", ""),
-        "provider": env_or("PR_WATCH_PROVIDER", "codex"),
+        "provider": env_or("PR_WATCH_PROVIDER", "opencode"),
         "post_mode": env_or("PR_WATCH_REVIEW_POST_MODE", "auto"),
         "inline_comments": env_or("PR_WATCH_REVIEW_INLINE_COMMENTS", "true"),
         "state_dir": env_or("PR_WATCH_STATE_DIR", str(default_state_dir("review-requests"))),

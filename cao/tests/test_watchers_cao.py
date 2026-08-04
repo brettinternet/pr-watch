@@ -38,6 +38,17 @@ class WatchersCaoTests(unittest.TestCase):
             config = watch_owned_prs.parse_args(["--all-repositories"])
         self.assertEqual(Path(str(config["state_dir"])), ROOT / ".pr-watch" / "owned-prs")
         self.assertNotIn("target", config)
+    def test_watchers_default_and_help_use_opencode(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            review = watch_review_requests.parse_args(["--repo", "acme/widgets"])
+            babysit = watch_owned_prs.parse_args(["--all-repositories"])
+        assert review is not None
+        assert babysit is not None
+        self.assertEqual(review["provider"], "opencode")
+        self.assertEqual(babysit["provider"], "opencode")
+        self.assertIn("default: opencode", watch_review_requests.USAGE)
+        self.assertIn("default: opencode", watch_owned_prs.USAGE)
+
 
     def test_watchers_select_pushover_hook_when_credentials_are_paired(self) -> None:
         environment = {

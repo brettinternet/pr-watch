@@ -67,6 +67,9 @@ class CaoEnvironmentTests(unittest.TestCase):
         self.assertEqual(cao_env.map_provider("mock"), "mock_cli")
         with self.assertRaises(ValueError):
             cao_env.map_provider("omp")
+    def test_opencode_maps_to_cao_provider(self) -> None:
+        self.assertEqual(cao_env.map_provider("opencode"), "opencode_cli")
+
 
     def test_cao_command_injects_project_home_and_preserves_kwargs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
