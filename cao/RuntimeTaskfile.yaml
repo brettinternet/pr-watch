@@ -1,0 +1,120 @@
+---
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: "3"
+
+dotenv: [.env]
+
+env:
+  CAO_HOME_DIR: "{{.TASKFILE_DIR}}/.cao"
+  CAO_API_PORT: '{{default "9889" .CAO_SERVER_PORT}}'
+
+tasks:
+  install:
+    desc: Install the pinned CAO CLI when it is not already available
+    cmd: uv tool install cli-agent-orchestrator==2.4.1
+    status:
+      - command -v cao-server
+      - test "$(cao --version 2>&1 | sed -nE 's/^[^0-9]*([0-9]+[^[:space:]]*).*$/\1/p')" = "2.4.1"
+  init:
+    deps: [install]
+    desc: Install CAO profiles and start the local dashboard server
+    cmds:
+      - task: create-env-file
+      - cao install ./agents/pr-watch-reviewer.md
+      - cao install ./agents/pr-watch-babysitter.md
+      - ./scripts/server.sh start
+  server:start:
+    desc: Start the local CAO dashboard server
+    deps: [install]
+    cmd: ./scripts/server.sh start
+  server:stop:
+    desc: Stop the local CAO dashboard server
+    deps: [install]
+    cmd: ./scripts/server.sh stop
+  server:status:
+    desc: Show local CAO dashboard server status
+    deps: [install]
+    cmd: ./scripts/server.sh status
+  dashboard:
+    desc: Open the local CAO dashboard
+    deps: [server:start]
+    cmd: open "http://localhost:${CAO_SERVER_PORT:-9889}"
+  review:once:
+    desc: Discover and dispatch currently requested reviews
+    deps: [server:start]
+    cmd: ./scripts/watch-review-requests.sh {{.CLI_ARGS}}
+  review:watch:
+    desc: Run bounded recurring review discovery (--minutes required)
+    deps: [server:start]
+    cmd: ./scripts/watch-loop.sh review {{.CLI_ARGS}}
+  review:dispatch:
+    desc: Dispatch one PR review
+    deps: [server:start]
+    cmd: ./scripts/dispatch-review.sh {{.CLI_ARGS}}
+  review:pending:
+    desc: List pending review approvals
+    deps: [install]
+    cmd: ./scripts/approvals.sh list {{.CLI_ARGS}}
+  review:show:
+    desc: Show a pending review draft
+    deps: [install]
+    cmd: ./scripts/approvals.sh show {{.CLI_ARGS}}
+  review:approve:
+    desc: Approve and publish a pending review draft
+    deps: [install]
+    cmd: ./scripts/approvals.sh approve {{.CLI_ARGS}}
+  review:decline:
+    desc: Decline a pending review draft
+    deps: [install]
+    cmd: ./scripts/approvals.sh decline {{.CLI_ARGS}}
+  babysit:once:
+    desc: Discover and dispatch babysitters for owned PRs
+    deps: [server:start]
+    cmd: ./scripts/watch-owned-prs.sh {{.CLI_ARGS}}
+  babysit:watch:
+    desc: Run bounded recurring owned-PR discovery (--minutes required)
+    deps: [server:start]
+    cmd: ./scripts/watch-loop.sh babysit {{.CLI_ARGS}}
+  babysit:dispatch:
+    desc: Dispatch one owned-PR babysitter
+    deps: [server:start]
+    cmd: ./scripts/dispatch-babysit.sh {{.CLI_ARGS}}
+  sessions:
+    desc: List CAO sessions for this project
+    deps: [install]
+    cmd: cao session list
+  sessions:reap:
+    desc: Shut down completed PR Watch sessions
+    deps: [install]
+    cmd: ./scripts/reap-sessions.sh
+  shutdown:
+    desc: Shut down all CAO sessions for this project
+    deps: [install]
+    cmd: cao shutdown --all
+  emergency:stop:
+    desc: Activate the emergency latch and shut down all CAO sessions
+    deps: [install]
+    cmds:
+      - mkdir -p .pr-watch/control
+      - printf '{"activated_at":"%s"}\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > .pr-watch/control/emergency-stop.json
+      - cao shutdown --all
+  emergency:clear:
+    desc: Clear the emergency latch without restarting anything
+    cmd: test ! -e .pr-watch/control/emergency-stop.json || trash .pr-watch/control/emergency-stop.json
+  state:clear:
+    desc: Clear all local CAO PR Watch state
+    cmd: test ! -e .pr-watch || trash .pr-watch
+  review:state:clear:
+    desc: Clear CAO review-request watcher state
+    cmd: test ! -e .pr-watch/review-requests || trash .pr-watch/review-requests
+  babysit:state:clear:
+    desc: Clear CAO owned-PR babysitter state
+    cmd: test ! -e .pr-watch/owned-prs || trash .pr-watch/owned-prs
+  test:
+    desc: Run CAO Python unit tests
+    cmd: mise exec uv -- uv run --no-config --no-env-file --no-python-downloads --python "$(mise which python)" python -B -m unittest discover -s tests -t . -p 'test_*.py' -v
+  create-env-file:
+    desc: Create the local CAO environment file
+    cmd: cp example.env .env
+    status:
+      - test -f .env

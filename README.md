@@ -613,3 +613,13 @@ Push a new commit so the PR has a new head. Changing review criteria or clearing
 7. The reviewer inspects the PR with `gh pr view` and `gh pr diff`. In `mail` mode it mails the exact draft to `human` and passively waits for an explicit approval reply.
 8. The publish helper rechecks scope, emergency state, expiry, PR/head/draft binding, mail approval when required, and single use before posting. It also closes a mail draft that can never publish—declined, superseded by a new head, or belonging to a closed or merged PR—so no draft is retried forever.
 9. The reviewer records the `reviewed` lifecycle event; optional Pushover or custom hooks run afterward.
+
+## CAO implementation (experimental)
+
+The `cao/` directory contains a self-contained PR Watch implementation using CLI Agent Orchestrator (CAO), parallel to the Gas City pipelines. Run `task cao:init` to install its profiles and start the local dashboard.
+
+Use `task cao:review:once` for a one-shot review-request poll, or `task cao:review:watch -- --minutes 60` for bounded recurring discovery. For approval-gated reviews, run `task cao:review:pending`, inspect the draft, then publish it with `task cao:review:approve -- --pr URL`.
+
+The CAO dashboard is available at `http://localhost:9889`. The default provider is `opencode`; supported providers are `opencode`, `claude`, `codex`, and `mock`; CAO has no `omp` provider. See [`cao/README.md`](cao/README.md) for the orchestrator guide and [`cao/example.env`](cao/example.env) for configuration.
+
+Rate-sensitive CAO commands must be invoked as `task --exit-code cao:review:dispatch -- ...` to preserve the dispatcher's exit 75; unflagged Task 3.52 remaps nonzero task failures.

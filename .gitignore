@@ -44,3 +44,9 @@ htmlcov/
 build/
 dist/
 *.egg-info/
+
+# CAO
+cao/.env
+cao/.cao/
+cao/.pr-watch/
+cao/.work/

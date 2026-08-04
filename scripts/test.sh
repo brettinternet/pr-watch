@@ -291,9 +291,15 @@ EOF
 chmod +x "$tmp/hook"
 
 # Task preflight bootstraps a committed workspace once, then starts repeatedly.
-mkdir -p "$tmp/preflight/scripts"
+mkdir -p "$tmp/preflight/scripts" "$tmp/preflight/cao"
 cp "$root/Taskfile.yaml" "$root/city.toml" "$root/pack.toml" "$root/lefthook.yaml" "$root/example.env" "$root/example.city.local.toml" "$tmp/preflight/"
 cp "$root/scripts/preflight.sh" "$tmp/preflight/scripts/"
+cat >"$tmp/preflight/cao/Taskfile.yaml" <<'EOF'
+version: "3"
+tasks:
+  init:
+    cmd: true
+EOF
 for tool in mise bun lefthook; do
   cat >"$tmp/bin/$tool" <<'EOF'
 #!/usr/bin/env bash

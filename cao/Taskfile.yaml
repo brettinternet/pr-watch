@@ -1,0 +1,86 @@
+---
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: "3"
+
+# This file is included by the root Taskfile, which cannot accept dotenv here.
+# Every public task crosses the isolated launcher into RuntimeTaskfile.yaml,
+# whose standalone root owns cao/.env parsing through Task's pinned godotenv.
+tasks:
+  install:
+    desc: Install the pinned CAO CLI when it is not already available
+    cmd: ./scripts/with-env.sh install {{.CLI_ARGS}}
+  init:
+    desc: Install CAO profiles and start the local dashboard server
+    cmd: ./scripts/with-env.sh init {{.CLI_ARGS}}
+  server:start:
+    desc: Start the local CAO dashboard server
+    cmd: ./scripts/with-env.sh server:start {{.CLI_ARGS}}
+  server:stop:
+    desc: Stop the local CAO dashboard server
+    cmd: ./scripts/with-env.sh server:stop {{.CLI_ARGS}}
+  server:status:
+    desc: Show local CAO dashboard server status
+    cmd: ./scripts/with-env.sh server:status {{.CLI_ARGS}}
+  dashboard:
+    desc: Open the local CAO dashboard
+    cmd: ./scripts/with-env.sh dashboard {{.CLI_ARGS}}
+  review:once:
+    desc: Discover and dispatch currently requested reviews
+    cmd: ./scripts/with-env.sh review:once {{.CLI_ARGS}}
+  review:watch:
+    desc: Run bounded recurring review discovery (--minutes required)
+    cmd: ./scripts/with-env.sh review:watch {{.CLI_ARGS}}
+  review:dispatch:
+    desc: Dispatch one PR review
+    cmd: ./scripts/with-env.sh review:dispatch {{.CLI_ARGS}}
+  review:pending:
+    desc: List pending review approvals
+    cmd: ./scripts/with-env.sh review:pending {{.CLI_ARGS}}
+  review:show:
+    desc: Show a pending review draft
+    cmd: ./scripts/with-env.sh review:show {{.CLI_ARGS}}
+  review:approve:
+    desc: Approve and publish a pending review draft
+    cmd: ./scripts/with-env.sh review:approve {{.CLI_ARGS}}
+  review:decline:
+    desc: Decline a pending review draft
+    cmd: ./scripts/with-env.sh review:decline {{.CLI_ARGS}}
+  babysit:once:
+    desc: Discover and dispatch babysitters for owned PRs
+    cmd: ./scripts/with-env.sh babysit:once {{.CLI_ARGS}}
+  babysit:watch:
+    desc: Run bounded recurring owned-PR discovery (--minutes required)
+    cmd: ./scripts/with-env.sh babysit:watch {{.CLI_ARGS}}
+  babysit:dispatch:
+    desc: Dispatch one owned-PR babysitter
+    cmd: ./scripts/with-env.sh babysit:dispatch {{.CLI_ARGS}}
+  sessions:
+    desc: List CAO sessions for this project
+    cmd: ./scripts/with-env.sh sessions {{.CLI_ARGS}}
+  sessions:reap:
+    desc: Shut down completed PR Watch sessions
+    cmd: ./scripts/with-env.sh sessions:reap {{.CLI_ARGS}}
+  shutdown:
+    desc: Shut down all CAO sessions for this project
+    cmd: ./scripts/with-env.sh shutdown {{.CLI_ARGS}}
+  emergency:stop:
+    desc: Activate the emergency latch and shut down all CAO sessions
+    cmd: ./scripts/with-env.sh emergency:stop {{.CLI_ARGS}}
+  emergency:clear:
+    desc: Clear the emergency latch without restarting anything
+    cmd: ./scripts/with-env.sh emergency:clear {{.CLI_ARGS}}
+  state:clear:
+    desc: Clear all local CAO PR Watch state
+    cmd: ./scripts/with-env.sh state:clear {{.CLI_ARGS}}
+  review:state:clear:
+    desc: Clear CAO review-request watcher state
+    cmd: ./scripts/with-env.sh review:state:clear {{.CLI_ARGS}}
+  babysit:state:clear:
+    desc: Clear CAO owned-PR babysitter state
+    cmd: ./scripts/with-env.sh babysit:state:clear {{.CLI_ARGS}}
+  test:
+    desc: Run CAO Python unit tests
+    cmd: ./scripts/with-env.sh test {{.CLI_ARGS}}
+  create-env-file:
+    desc: Create the local CAO environment file
+    cmd: ./scripts/with-env.sh create-env-file {{.CLI_ARGS}}

@@ -1,0 +1,418 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import dispatch_babysit  # noqa: E402
+import dispatch_review  # noqa: E402
+import instruction_policy  # noqa: E402
+import watch_owned_prs  # noqa: E402
+import watch_review_requests  # noqa: E402
+
+
+PR = "https://github.com/acme/widgets/pull/7"
+
+
+class DispatchCaoTests(unittest.TestCase):
+    def test_provider_validation_rejects_omp(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            values, code = dispatch_review.parse_args(["--provider", "omp"])
+            self.assertIsNone(values)
+            self.assertEqual(code, 2)
+            values, code = dispatch_babysit.parse_args(["--provider", "omp"])
+            self.assertIsNone(values)
+            self.assertEqual(code, 2)
+    def test_dispatch_defaults_and_help_use_opencode(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            review_values, review_code = dispatch_review.parse_args([])
+            babysit_values, babysit_code = dispatch_babysit.parse_args([])
+        self.assertEqual(review_code, 0)
+        self.assertEqual(babysit_code, 0)
+        assert review_values is not None
+        assert babysit_values is not None
+        self.assertEqual(review_values["provider"], "opencode")
+        self.assertEqual(babysit_values["provider"], "opencode")
+        self.assertIn("default: opencode", dispatch_review.USAGE)
+        self.assertIn("default: opencode", dispatch_babysit.USAGE)
+
+
+    def test_review_launch_uses_fixed_profile_provider_workdir_and_records_session(self) -> None:
+        with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
+            fixture_root = Path(fixture)
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "PR_WATCH_REPOSITORY": "acme/widgets",
+                    "CAO_SERVER_PORT": "9988",
+                },
+                clear=True,
+            ), mock.patch.object(dispatch_review, "cao_root", return_value=fixture_root), mock.patch.object(
+                dispatch_review, "compose_instructions", return_value="review instructions"
+            ), mock.patch.object(
+                dispatch_review,
+                "reserve_dispatch_and_issue_authorization",
+                return_value="authorization-token",
+            ), mock.patch.object(
+                dispatch_review,
+                "cao_command",
+                return_value=subprocess.CompletedProcess(
+                    ["cao"], 0, "Session created: review-session\n", ""
+                ),
+            ) as launch, mock.patch.object(dispatch_review.subprocess, "run") as notify:
+                self.assertEqual(
+                    dispatch_review.main(
+                        [
+                            "--pr",
+                            PR,
+                            "--repo",
+                            "acme/widgets",
+                            "--provider",
+                            "mock",
+                            "--post-mode",
+                            "approval",
+                            "--head-oid",
+                            "head-seven",
+                            "--direct-reviewer",
+                            "Brett",
+                            "--state-dir",
+                            state,
+                        ]
+                    ),
+                    0,
+                )
+
+            command = launch.call_args.args[0]
+            self.assertEqual(
+                command[:10],
+                [
+                    "launch",
+                    "--agents",
+                    "pr-watch-reviewer",
+                    "--provider",
+                    "mock_cli",
+                    "--headless",
+                    "--async",
+                    "--auto-approve",
+                    "--working-directory",
+                    str(fixture_root / ".work" / "acme-widgets-7"),
+                ],
+            )
+            message = command[-1]
+            self.assertIn("PR URL: https://github.com/acme/widgets/pull/7", message)
+            self.assertIn("Head OID: head-seven", message)
+            self.assertIn("Authorization token: authorization-token", message)
+            self.assertIn("Post mode: approval", message)
+            self.assertIn("review instructions", message)
+            self.assertIn(str(fixture_root / "scripts" / "publish-review.sh"), message)
+            self.assertIn(str(fixture_root / "scripts" / "request-review-approval.sh"), message)
+            self.assertIn(str(Path(state).resolve()), message)
+            self.assertIn("Direct reviewer: brett", message)
+            self.assertTrue((fixture_root / ".work" / "acme-widgets-7").is_dir())
+
+            record = json.loads((Path(state) / "dispatches.jsonl").read_text(encoding="utf-8"))
+            self.assertEqual(record["session_name"], "review-session")
+            self.assertEqual(record["dashboard_url"], "http://localhost:9988")
+            self.assertEqual(record["direct_reviewer"], "brett")
+            self.assertEqual(record["state_dir"], str(Path(state).resolve()))
+            self.assertEqual(record["authorization_digest"], hashlib.sha256(b"authorization-token").hexdigest())
+            notify.assert_called_once()
+
+    def test_review_launch_failure_records_stderr_and_does_not_mark_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
+            with mock.patch.dict(os.environ, {"PR_WATCH_REPOSITORY": "acme/widgets"}, clear=True), mock.patch.object(
+                dispatch_review, "cao_root", return_value=Path(fixture)
+            ), mock.patch.object(dispatch_review, "compose_instructions", return_value="instructions"), mock.patch.object(
+                dispatch_review,
+                "reserve_dispatch_and_issue_authorization",
+                return_value="authorization-token",
+            ), mock.patch.object(
+                dispatch_review,
+                "cao_command",
+                return_value=subprocess.CompletedProcess(["cao"], 1, "", "launch failed"),
+            ), mock.patch.object(dispatch_review.subprocess, "run"):
+                self.assertEqual(
+                    dispatch_review.main(["--pr", PR, "--repo", "acme/widgets", "--head-oid", "head-seven", "--state-dir", state]),
+                    1,
+                )
+            records = [json.loads(line) for line in (Path(state) / "events.jsonl").read_text().splitlines()]
+            self.assertEqual(records[-1]["event"], "failed")
+            self.assertEqual(records[-1]["error"], "launch failed")
+            self.assertFalse((Path(state) / "dispatches.jsonl").exists())
+
+    def test_review_message_forwards_pushover_hook_to_approval_and_notify(self) -> None:
+        with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
+            fixture_root = Path(fixture)
+            hook = fixture_root / "scripts" / "pushover-hook.sh"
+            hook.parent.mkdir()
+            hook.write_text("#!/bin/sh\n", encoding="utf-8")
+            hook.chmod(0o755)
+            environment = {
+                "PR_WATCH_REPOSITORY": "acme/widgets",
+                "PUSHOVER_TOKEN": "token",
+                "PUSHOVER_USER_KEY": "user",
+            }
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                dispatch_review, "cao_root", return_value=fixture_root
+            ), mock.patch.object(dispatch_review, "compose_instructions", return_value="instructions"), mock.patch.object(
+                dispatch_review, "reserve_dispatch_and_issue_authorization", return_value="authorization-token"
+            ), mock.patch.object(
+                dispatch_review,
+                "cao_command",
+                return_value=subprocess.CompletedProcess(["cao"], 0, "Session created: review-session\n", ""),
+            ) as launch, mock.patch.object(dispatch_review.subprocess, "run"):
+                self.assertEqual(
+                    dispatch_review.main(
+                        [
+                            "--pr",
+                            PR,
+                            "--repo",
+                            "acme/widgets",
+                            "--provider",
+                            "mock",
+                            "--post-mode",
+                            "approval",
+                            "--head-oid",
+                            "head-seven",
+                            "--state-dir",
+                            state,
+                        ]
+                    ),
+                    0,
+                )
+            message = launch.call_args.args[0][-1]
+            hook_arg = f'--hook "{hook}"'
+            self.assertIn(hook_arg, message)
+            self.assertIn("request-review-approval.sh", message)
+            self.assertIn("notify.sh --event reviewed", message)
+
+    def test_babysit_launch_uses_fixed_profile_and_records_session(self) -> None:
+        with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
+            fixture_root = Path(fixture)
+            with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+                dispatch_babysit, "cao_root", return_value=fixture_root
+            ), mock.patch.object(dispatch_babysit, "compose_instructions", return_value="babysit instructions"), mock.patch.object(
+                dispatch_babysit,
+                "cao_command",
+                return_value=subprocess.CompletedProcess(["cao"], 0, "Session created: babysit-session\n", ""),
+            ) as launch, mock.patch.object(dispatch_babysit.subprocess, "run"):
+                self.assertEqual(
+                    dispatch_babysit.main(
+                        [
+                            "--pr",
+                            PR,
+                            "--reviewer",
+                            "@octocat",
+                            "--provider",
+                            "claude",
+                            "--head-oid",
+                            "head-seven",
+                            "--state-dir",
+                            state,
+                        ]
+                    ),
+                    0,
+                )
+            command = launch.call_args.args[0]
+            self.assertEqual(command[0:9], ["launch", "--agents", "pr-watch-babysitter", "--provider", "claude_code", "--headless", "--async", "--auto-approve", "--working-directory"])
+            self.assertEqual(command[9], str(fixture_root / ".work" / "acme-widgets-7"))
+            self.assertIn("Reviewer: octocat", command[-1])
+            self.assertIn("babysit instructions", command[-1])
+            self.assertIn(str(fixture_root / "scripts" / "notify.sh"), command[-1])
+            record = json.loads((Path(state) / "dispatches.jsonl").read_text(encoding="utf-8"))
+            self.assertEqual(record["session_name"], "babysit-session")
+    def test_babysit_message_forwards_explicit_hook_to_final_notify(self) -> None:
+        with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
+            fixture_root = Path(fixture)
+            hook = fixture_root / "hook.sh"
+            hook.write_text("#!/bin/sh\n", encoding="utf-8")
+            hook.chmod(0o755)
+            with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+                dispatch_babysit, "cao_root", return_value=fixture_root
+            ), mock.patch.object(dispatch_babysit, "compose_instructions", return_value="instructions"), mock.patch.object(
+                dispatch_babysit,
+                "cao_command",
+                return_value=subprocess.CompletedProcess(["cao"], 0, "Session created: babysit-session\n", ""),
+            ) as launch, mock.patch.object(dispatch_babysit.subprocess, "run"):
+                self.assertEqual(
+                    dispatch_babysit.main(
+                        [
+                            "--pr",
+                            PR,
+                            "--provider",
+                            "mock",
+                            "--hook",
+                            str(hook),
+                            "--head-oid",
+                            "head-seven",
+                            "--state-dir",
+                            state,
+                        ]
+                    ),
+                    0,
+                )
+            message = launch.call_args.args[0][-1]
+            self.assertIn(f'--hook "{hook}"', message)
+
+    def test_babysit_watcher_and_dispatcher_share_policy_hash_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as inputs:
+            fixture_root = Path(fixture)
+            input_root = Path(inputs)
+            voice = input_root / "voice.md"
+            voice.write_text("Voice.", encoding="utf-8")
+            hook = input_root / "hook.sh"
+            hook.write_text("#!/bin/sh\n", encoding="utf-8")
+            hook.chmod(0o755)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                watcher_config = watch_owned_prs.parse_args(
+                    [
+                        "--all-repositories",
+                        "--reviewer",
+                        "@octocat",
+                        "--instructions",
+                        "Task.",
+                        "--voice-instructions-file",
+                        str(voice),
+                        "--provider",
+                        "mock",
+                        "--hook",
+                        str(hook),
+                        "--state-dir",
+                        state,
+                    ]
+                )
+            watcher = watch_owned_prs.OwnedPRWatcher(watcher_config)
+            expected = instruction_policy.policy_hash(
+                profile="pr-watch-babysitter",
+                instructions="Task.\n\nVoice.",
+                provider="mock",
+                reviewer="octocat",
+                post_mode="",
+                inline_comments="",
+                notification_hook=str(hook),
+            )
+            self.assertEqual(watcher.policy_hash, expected)
+            with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+                dispatch_babysit, "cao_root", return_value=fixture_root
+            ), mock.patch.object(
+                dispatch_babysit, "cao_command", return_value=subprocess.CompletedProcess([], 0, "Session created: babysit-session\n", "")
+            ), mock.patch.object(dispatch_babysit.subprocess, "run"):
+                self.assertEqual(
+                    dispatch_babysit.main(
+                        [
+                            "--pr",
+                            PR,
+                            "--reviewer",
+                            "@octocat",
+                            "--instructions",
+                            "Task.",
+                            "--voice-instructions-file",
+                            str(voice),
+                            "--provider",
+                            "mock",
+                            "--hook",
+                            str(hook),
+                            "--state-dir",
+                            state,
+                        ]
+                    ),
+                    0,
+                )
+            record = json.loads((Path(state) / "dispatches.jsonl").read_text(encoding="utf-8"))
+            self.assertEqual(record["policy_hash"], expected)
+
+            self.assertEqual(record["dashboard_url"], "http://localhost:9889")
+
+
+    def test_review_watcher_and_dispatcher_share_policy_hash_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as inputs:
+            fixture_root = Path(fixture)
+            input_root = Path(inputs)
+            voice = input_root / "voice.md"
+            voice.write_text("Voice.", encoding="utf-8")
+            hook = input_root / "hook.sh"
+            hook.write_text("#!/bin/sh\n", encoding="utf-8")
+            hook.chmod(0o755)
+            environment = {"PR_WATCH_REVIEW_INLINE_COMMENTS": "false"}
+            with mock.patch.dict(os.environ, environment, clear=True):
+                watcher_config = watch_review_requests.parse_args(
+                    [
+                        "--repo",
+                        "acme/widgets",
+                        "--review-requested",
+                        "octocat",
+                        "--instructions",
+                        "Task.",
+                        "--voice-instructions-file",
+                        str(voice),
+                        "--provider",
+                        "mock",
+                        "--post-mode",
+                        "approval",
+                        "--hook",
+                        str(hook),
+                        "--state-dir",
+                        state,
+                    ]
+                )
+            assert watcher_config is not None
+            watcher = watch_review_requests.ReviewRequestWatcher(watcher_config)
+            watcher.set_policy_hash("octocat")
+            expected = instruction_policy.policy_hash(
+                profile="pr-watch-reviewer",
+                instructions="Task.\n\nVoice.",
+                provider="mock",
+                reviewer="octocat",
+                post_mode="approval",
+                inline_comments="false",
+                notification_hook=str(hook),
+            )
+            self.assertEqual(watcher.policy_hash, expected)
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                dispatch_review, "cao_root", return_value=fixture_root
+            ), mock.patch.object(
+                dispatch_review, "reserve_dispatch_and_issue_authorization", return_value="authorization-token"
+            ), mock.patch.object(
+                dispatch_review, "cao_command", return_value=subprocess.CompletedProcess([], 0, "Session created: review-session\n", "")
+            ), mock.patch.object(dispatch_review.subprocess, "run"):
+                self.assertEqual(
+                    dispatch_review.main(
+                        [
+                            "--pr",
+                            PR,
+                            "--repo",
+                            "acme/widgets",
+                            "--instructions",
+                            "Task.",
+                            "--voice-instructions-file",
+                            str(voice),
+                            "--provider",
+                            "mock",
+                            "--post-mode",
+                            "approval",
+                            "--hook",
+                            str(hook),
+                            "--head-oid",
+                            "head-seven",
+                            "--direct-reviewer",
+                            "octocat",
+                            "--state-dir",
+                            state,
+                        ]
+                    ),
+                    0,
+                )
+            record = json.loads((Path(state) / "dispatches.jsonl").read_text(encoding="utf-8"))
+            self.assertEqual(record["policy_hash"], expected)
+
+if __name__ == "__main__":
+    unittest.main()

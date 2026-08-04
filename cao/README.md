@@ -1,0 +1,152 @@
+# CAO PR Watch
+
+This directory is a self-contained implementation of PR Watch on [CLI Agent Orchestrator](https://github.com/awslabs/cli-agent-orchestrator) (CAO). It runs beside, not instead of, the Gas City implementation at the repository root. Its runtime configuration, CAO data, work directories, and watcher evidence remain under `cao/`, so either implementation can be removed independently.
+
+## Architecture
+
+`Taskfile.yaml` is the root-facing `task cao:*` facade. It starts `scripts/with-env.sh`, which strips inherited PR Watch configuration before starting `RuntimeTaskfile.yaml`. The runtime Taskfile owns `cao/.env` through Task's dotenv parser and anchors `CAO_HOME_DIR` at `cao/.cao`.
+
+The implementation has two pipelines:
+
+- **Review requests** discover eligible PRs, apply scope/check/direct-request gates, issue a head-bound authorization, then launch a `pr-watch-reviewer` CAO session.
+- **Owned PR babysitting** discovers the authenticated user's PRs and launches a `pr-watch-babysitter` session to work CI and review feedback. Babysitters never publish reviews.
+
+Discovery state is JSONL plus heartbeat files in `cao/.pr-watch/`; CAO sessions and profiles are in `cao/.cao/`; per-PR agent work directories are in `cao/.work/`.
+
+## Setup
+
+```sh
+cp cao/example.env cao/.env
+# Configure exactly one scope in cao/.env:
+# PR_WATCH_REPOSITORY=OWNER/REPOSITORY
+
+# From the repository root:
+task cao:init
+```
+
+`cao:init` installs the two profiles into the project-local CAO home and starts the dashboard server. It is idempotent.
+
+```sh
+task cao:server:status
+task cao:dashboard
+```
+
+The dashboard is `http://localhost:${CAO_SERVER_PORT:-9889}`. It is observability for sessions; publishing remains controlled by the safety gates and approval CLI.
+
+## Providers
+
+`opencode` is the default provider. `claude`, `codex`, and `mock` are explicit alternatives; `omp` is not a CAO provider.
+
+```dotenv
+# cao/.env
+PR_WATCH_PROVIDER=opencode
+```
+
+CAO maps these public names to its provider values:
+
+| PR Watch value | CAO provider   |
+| -------------- | -------------- |
+| `opencode`     | `opencode_cli` |
+| `claude`       | `claude_code`  |
+| `codex`        | `codex`        |
+| `mock`         | `mock_cli`     |
+
+The selected provider must be installed and authenticated in the environment where `cao-server` creates its terminal. `mock` is intended for tests; it is not a replacement for a real provider binary when exercising a live CAO session.
+
+## Review requests
+
+One-shot discovery uses the scope in `cao/.env`, or an explicit command scope:
+
+```sh
+task cao:review:once
+task cao:review:once -- --repo OWNER/REPOSITORY
+task cao:review:once -- --org ORGANIZATION
+task cao:review:once -- --user USER
+```
+
+Bounded recurrence is foreground-only. It rejects `--all-repositories` and stops at the requested deadline:
+
+```sh
+task cao:review:watch -- --minutes 60
+task cao:babysit:watch -- --minutes 60
+```
+
+Dispatch one known PR without polling:
+
+```sh
+task cao:review:dispatch -- \
+  --pr https://github.com/OWNER/REPOSITORY/pull/NUMBER \
+  --provider opencode \
+  --post-mode approval
+```
+
+The review safety gate is fail-closed. It binds authorization to the canonical PR URL, current head, configured scope, policy, and optional direct reviewer; it enforces an emergency latch and a rolling hourly dispatch budget.
+
+Task 3.52 normally maps failed commands to a generic Task error. To receive the review dispatcher's rate-limit exit code 75, use:
+
+```sh
+task --exit-code cao:review:dispatch -- --pr URL --provider opencode
+```
+
+## Approval workflow
+
+`auto` publication posts a validated review directly. `approval` stores the immutable draft locally and exits the reviewer session; it never waits on a terminal or mailbox.
+
+```sh
+# List and inspect locally stored immutable drafts.
+task cao:review:pending
+task cao:review:show -- --pr URL
+
+# Publish only after a person selects the pending draft.
+task cao:review:approve -- --pr URL
+
+# Close a pending draft without posting it.
+task cao:review:decline -- --pr URL
+```
+
+At approval time, PR state, head SHA, configured scope, optional direct reviewer, canonical draft digest, emergency latch, and single-use authorization are rechecked. A stale or closed PR terminates the gate without posting.
+
+## Babysitting
+
+```sh
+task cao:babysit:once
+task cao:babysit:dispatch -- --pr URL --reviewer USERNAME
+task cao:babysit:watch -- --minutes 60
+```
+
+A babysitter works in its CAO per-PR directory. It may make minimal, verified fixes and push to the PR source branch, but must not merge, force-push, dismiss reviews, or publish a review on anyone's behalf.
+
+## Operations and safety controls
+
+```sh
+# Sessions and local service.
+task cao:sessions
+task cao:sessions:reap
+task cao:shutdown
+task cao:server:stop
+
+# Emergency stop prevents new review authorization and shuts down sessions.
+task cao:emergency:stop
+task cao:emergency:clear
+
+# Remove CAO-local watcher state only; profiles and root Gas City state remain.
+task cao:review:state:clear
+task cao:babysit:state:clear
+task cao:state:clear
+```
+
+`sessions:reap` removes completed PR Watch reviewer and babysitter sessions only. `shutdown` applies to the project-local CAO home, not another project's CAO data. An emergency clear does not restart the server or any watcher.
+
+## Configuration and notifications
+
+[`example.env`](example.env) is the complete CAO configuration reference. Keep credentials and `cao/.env` untracked.
+
+Set `PR_WATCH_HOOK` to an executable for lifecycle notifications. When both `PUSHOVER_TOKEN` and `PUSHOVER_USER_KEY` are set, CAO selects `scripts/pushover-hook.sh` automatically. The selected hook is propagated to dispatch, approval-requested, reviewed, babysit-ready, and babysit-blocked events.
+
+## Troubleshooting
+
+- `Specify exactly one scope` — configure exactly one scope in `cao/.env`, or pass `--repo`, `--org`, or `--user` to a one-shot command.
+- Provider startup/authentication failure — authenticate the selected provider in the terminal environment used by CAO, then restart with `task cao:server:stop` and `task cao:server:start`.
+- `Review dispatch rate limit` — wait for the rolling hour or use the documented `--exit-code` Task invocation when automation needs exit 75.
+- Dashboard unavailable — run `task cao:server:status`; if necessary, stop then start the CAO server and inspect `cao/.cao/server.log`.
+- Pending draft cannot publish — inspect it with `review:show`; a changed head, closed PR, removed direct reviewer, scope change, or emergency stop intentionally prevents publication.
