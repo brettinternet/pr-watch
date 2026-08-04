@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import approvals  # noqa: E402
+import request_review_approval  # noqa: E402
+import review_safety  # noqa: E402
+
+PR = "https://github.com/acme/widgets/pull/7"
+HEAD = "head-seven"
+REVIEW = {
+    "event": "COMMENT",
+    "body": "Inline findings.",
+    "commit_id": HEAD,
+    "comments": [{"path": "src/auth.py", "line": 42, "side": "RIGHT", "body": "Check this boundary."}],
+}
+
+
+class ApprovalsCaoTests(unittest.TestCase):
+    def env(self, control: str, state: str, **values: str) -> dict[str, str]:
+        return {"PR_WATCH_CONTROL_DIR": control, "PR_WATCH_STATE_DIR": state, "PR_WATCH_REPOSITORY": "acme/widgets", **values}
+
+    def gate_with_draft(
+        self,
+        control: str,
+        state: str,
+        *,
+        head: str = HEAD,
+        post_mode: str = "approval",
+        direct_reviewer: str = "",
+    ) -> str:
+        environment = self.env(control, state)
+        token = review_safety.reserve_dispatch_and_issue_authorization(
+            PR,
+            "repository:acme/widgets",
+            post_mode=post_mode,
+            head_oid=head,
+            direct_reviewer=direct_reviewer,
+            now=100,
+            env=environment,
+        )
+        with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+            request_review_approval.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, "", ""),
+        ):
+            request_review_approval.send_request(PR, head, REVIEW, token=token, direct_reviewer=direct_reviewer)
+        return token
+
+    def test_list_empty_store_is_successful(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            with mock.patch.dict(os.environ, self.env(control, state), clear=True):
+                with mock.patch("sys.stdout") as output:
+                    self.assertEqual(approvals.main(["list"]), 0)
+                rendered = "".join(call.args[0] for call in output.write.call_args_list)
+                self.assertEqual(rendered, "No pending review approvals.\n")
+
+    def test_approve_posts_exactly_the_stored_draft_and_notifies(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            environment = self.env(control, state)
+            token = self.gate_with_draft(control, state)
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                approvals.subprocess,
+                "run",
+                side_effect=[
+                    subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": HEAD, "state": "OPEN"}), ""),
+                    subprocess.CompletedProcess([], 0, '{"users": [], "teams": []}', ""),
+                    subprocess.CompletedProcess([], 0, "", ""),
+                ],
+            ) as run, mock.patch.object(approvals, "post_review", return_value=0) as post, mock.patch.object(
+                approvals, "_notify"
+            ) as notify:
+                self.assertEqual(approvals.main(["approve", "--pr", PR]), 0)
+            post.assert_called_once_with(PR, review_safety.canonical_review(REVIEW))
+            notify.assert_called_once()
+            self.assertEqual(notify.call_args.kwargs["event"], "reviewed")
+            record = json.loads((Path(control) / "review-authorizations.json").read_text(encoding="utf-8"))[token]
+            self.assertTrue(record["consumed"])
+            self.assertEqual(run.call_args_list[0].args[0], ["gh", "pr", "view", PR, "--json", "headRefOid,state"])
+
+    def test_approve_terminates_when_direct_reviewer_is_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            environment = self.env(control, state)
+            token = self.gate_with_draft(control, state, direct_reviewer="brett")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                approvals.subprocess,
+                "run",
+                side_effect=[
+                    subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": HEAD, "state": "OPEN"}), ""),
+                    subprocess.CompletedProcess([], 0, '{"users": [], "teams": []}', ""),
+                ],
+            ), mock.patch.object(approvals, "post_review") as post:
+                self.assertEqual(approvals.main(["approve", "--pr", PR]), review_safety.SAFETY_EXIT_CODE)
+            post.assert_not_called()
+            record = json.loads((Path(control) / "review-authorizations.json").read_text(encoding="utf-8"))[token]
+            self.assertEqual(record["terminal_reason"], "direct-reviewer-removed")
+    def test_approve_stale_head_terminates_gate_without_post(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            environment = self.env(control, state)
+            token = self.gate_with_draft(control, state)
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                approvals.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": "new-head", "state": "OPEN"}), ""),
+            ), mock.patch.object(approvals, "post_review") as post:
+                self.assertEqual(approvals.main(["approve", "--pr", PR]), review_safety.SAFETY_EXIT_CODE)
+            post.assert_not_called()
+            record = json.loads((Path(control) / "review-authorizations.json").read_text(encoding="utf-8"))[token]
+            self.assertTrue(record["consumed"])
+            self.assertEqual(record["terminal_reason"], "head-changed")
+
+    def test_approve_closed_pr_terminates_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            environment = self.env(control, state)
+            token = self.gate_with_draft(control, state)
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                approvals.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": HEAD, "state": "CLOSED"}), ""),
+            ), mock.patch.object(approvals, "post_review") as post:
+                self.assertEqual(approvals.main(["approve", "--pr", PR]), review_safety.SAFETY_EXIT_CODE)
+            post.assert_not_called()
+            record = json.loads((Path(control) / "review-authorizations.json").read_text(encoding="utf-8"))[token]
+            self.assertEqual(record["terminal_reason"], "pr-closed")
+
+    def test_decline_closes_pending_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            environment = self.env(control, state)
+            token = self.gate_with_draft(control, state)
+            with mock.patch.dict(os.environ, environment, clear=True):
+                self.assertEqual(approvals.main(["decline", "--pr", PR]), 0)
+            record = json.loads((Path(control) / "review-authorizations.json").read_text(encoding="utf-8"))[token]
+            self.assertTrue(record["consumed"])
+            self.assertEqual(record["terminal_reason"], "declined")
+
+    def test_show_renders_full_stored_draft(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            environment = self.env(control, state)
+            self.gate_with_draft(control, state)
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch("sys.stdout") as output:
+                self.assertEqual(approvals.main(["show", "--pr", PR]), 0)
+            rendered = "".join(call.args[0] for call in output.write.call_args_list)
+            self.assertIn("GitHub review approval requested", rendered)
+            self.assertIn("Check this boundary.", rendered)
+            self.assertIn(review_safety.review_digest(REVIEW), rendered)
+
+
+if __name__ == "__main__":
+    unittest.main()
