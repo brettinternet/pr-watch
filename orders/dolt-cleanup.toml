@@ -1,0 +1,5 @@
+[order]
+description = "Clean stale Dolt databases and orphaned Dolt processes"
+trigger = "cron"
+schedule = "0 */4 * * *"
+exec = "gc dolt-cleanup --json --force --max-orphan-dbs 8"

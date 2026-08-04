@@ -950,7 +950,7 @@ printf '%s\n' \
 trash "$order_city/order-run.log"
 GC_CITY_PATH="$order_city" "$root/scripts/run-discovery-order.sh" owned-prs
 test ! -e "$order_city/order-run.log"
-for order in "$root"/orders/*.toml; do
+for order in "$root"/orders/review-*.toml "$root"/orders/owned-prs-discovery.toml; do
   grep -Fq -- 'scope = "city"' "$order"
   grep -Fq -- 'trigger = "cooldown"' "$order"
   interval=5m
@@ -961,6 +961,9 @@ for order in "$root"/orders/*.toml; do
   grep -Fq -- "interval = \"$interval\"" "$order"
   grep -Fq -- 'idempotent = true' "$order"
 done
+grep -Fq -- 'trigger = "cron"' "$root/orders/dolt-cleanup.toml"
+grep -Fq -- 'schedule = "0 */4 * * *"' "$root/orders/dolt-cleanup.toml"
+grep -Fq -- 'exec = "gc dolt-cleanup --json --force --max-orphan-dbs 8"' "$root/orders/dolt-cleanup.toml"
 
 if PATH="$tmp/bin:$PATH" GC_CITY="$watch_city" "$root/scripts/watch-review-requests.sh" --repo acme/widgets --timeout 9223372036854775808; then
   printf 'Watcher accepted an overflowing timeout.\n' >&2

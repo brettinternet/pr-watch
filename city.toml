@@ -22,3 +22,12 @@ ready_delay_ms = 8000
 # 0 disables retention; use "168h" for 7 days.
 # "7d" is not a valid Go duration.
 # retention_ttl = "0"
+
+[[patches.agent]]
+name = "dog"
+min_active_sessions = 0
+max_active_sessions = 0
+
+[[orders.overrides]]
+name = "mol-dog-stale-db"
+enabled = false
