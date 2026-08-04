@@ -6,3 +6,5 @@ pre-commit:
   jobs:
     - name: Run checks
       run: task check
+    - name: Check for secrets
+      run: mise exec -- gitleaks git --staged --redact

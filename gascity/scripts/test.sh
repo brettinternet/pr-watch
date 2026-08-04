@@ -44,6 +44,7 @@ fi
 for pin in \
   'bun = "1.3.14"' \
   '"github:gastownhall/gascity" = "1.4.0"' \
+  'gitleaks = "8.30.1"' \
   'gh = "2.97.0"' \
   'jq = "1.8.2"' \
   'lefthook = "2.1.10"' \
