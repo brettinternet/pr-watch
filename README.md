@@ -483,28 +483,28 @@ CLI flags override their matching environment variables; repeatable blocklist fl
 
 Run `task` to list commands.
 
-| Command                              | Purpose                                           |
-| ------------------------------------ | ------------------------------------------------- |
-| `task init`                          | Install tools, hooks, and local Gas City state.   |
-| `task city:init`                     | Initialize missing Gas City and Beads state.      |
-| `task city:start` / `task city:stop` | Start or stop Gas City without enabling watchers. |
-| `task city:resume`                   | Clear Gas City's suspension; enables no watcher.  |
-| `task emergency:stop`                | Revoke leases, suspend, force-stop, and verify.   |
-| `task emergency:clear`               | Clear only the PR Watch emergency latch.          |
-| `task city:check`                    | Validate the Gas City pack and resolved config.   |
-| `task city:recover`                  | Reconcile the managed store and safe GC repairs.  |
-| `task review:dispatch -- --pr URL`   | Dispatch one requested-review workflow.           |
-| `task review:once -- [OPTIONS]`      | Poll once for requested reviews.                  |
-| `task review:watch -- --minutes N`   | Grant a bounded review-discovery lease.           |
-| `task review:status -- [SCOPE]`      | Join review-request, GitHub, and runner status.   |
-| `task babysit:dispatch -- --pr URL`  | Dispatch one owned-PR babysitter directly.        |
-| `task babysit:once -- [OPTIONS]`     | Poll once for owned PRs.                          |
-| `task babysit:watch -- --minutes N`  | Grant a bounded owned-PR discovery lease.         |
-| `task notify -- [OPTIONS]`           | Exercise the notification path directly.          |
-| `task state:clear`                   | Remove the repository's `.pr-watch` state.        |
-| `task check`                         | Validate Gas City configuration and formatting.   |
-| `task test`                          | Run watcher and status integration tests.         |
-| `task format` / `task format:check`  | Write or verify repository formatting.            |
+| Command                              | Purpose                                                     |
+| ------------------------------------ | ----------------------------------------------------------- |
+| `task init`                          | Install tools, hooks, and local Gas City state.             |
+| `task city:init`                     | Initialize missing Gas City and Beads state.                |
+| `task city:start` / `task city:stop` | Start a city or stop the supervisor and all managed cities. |
+| `task city:resume`                   | Clear Gas City's suspension; enables no watcher.            |
+| `task emergency:stop`                | Revoke leases, suspend, force-stop, and verify.             |
+| `task emergency:clear`               | Clear only the PR Watch emergency latch.                    |
+| `task city:check`                    | Validate the Gas City pack and resolved config.             |
+| `task city:recover`                  | Reconcile the managed store and safe GC repairs.            |
+| `task review:dispatch -- --pr URL`   | Dispatch one requested-review workflow.                     |
+| `task review:once -- [OPTIONS]`      | Poll once for requested reviews.                            |
+| `task review:watch -- --minutes N`   | Grant a bounded review-discovery lease.                     |
+| `task review:status -- [SCOPE]`      | Join review-request, GitHub, and runner status.             |
+| `task babysit:dispatch -- --pr URL`  | Dispatch one owned-PR babysitter directly.                  |
+| `task babysit:once -- [OPTIONS]`     | Poll once for owned PRs.                                    |
+| `task babysit:watch -- --minutes N`  | Grant a bounded owned-PR discovery lease.                   |
+| `task notify -- [OPTIONS]`           | Exercise the notification path directly.                    |
+| `task state:clear`                   | Remove the repository's `.pr-watch` state.                  |
+| `task check`                         | Validate Gas City configuration and formatting.             |
+| `task test`                          | Run watcher and status integration tests.                   |
+| `task format` / `task format:check`  | Write or verify repository formatting.                      |
 
 For complete script-level options:
 

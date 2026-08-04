@@ -29,8 +29,8 @@ tasks:
     deps: [city:init]
 
   city:stop:
-    desc: Stop the local Gas City supervisor
-    cmd: gc stop
+    desc: Stop the machine-wide Gas City supervisor and all managed cities
+    cmd: gc supervisor stop --wait
 
   city:resume:
     desc: Clear Gas City suspension without enabling either watcher
