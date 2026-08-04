@@ -303,6 +303,8 @@ class OwnedPRWatcher(PollingWatcher):
             if self.config["hook"]:
                 args += ["--hook", str(self.config["hook"])]
             city = env_default("GC_CITY", os.getcwd())
+            self.announce_dispatch("babysitter", pr_url)
+
             result = self.run_command([os.path.join(city, "scripts", "dispatch-babysit.sh")] + args)
             if result.returncode:
                 self.write_heartbeat("failure", f"Babysitter dispatch failed for {pr_url}")

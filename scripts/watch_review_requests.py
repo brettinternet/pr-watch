@@ -545,6 +545,8 @@ class ReviewRequestWatcher(PollingWatcher):
             else:
                 dispatch_args += ["--user", self.user]
             city = env_default("GC_CITY", os.getcwd())
+            self.announce_dispatch("review", pr_url)
+
             result = self.run_command([os.path.join(city, "scripts", "dispatch-review.sh")] + dispatch_args)
             if result.returncode == 75:
                 self.record_event("skipped", pr_url, head_oid, "Hourly review dispatch budget exhausted")

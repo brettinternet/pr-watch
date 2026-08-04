@@ -470,7 +470,10 @@ HOOK_LOG="$hook_log" \
   --state-dir "$tmp/state" \
   --max-dispatches 2 \
   --instructions 'Prioritize authorization changes.' \
-  --hook "$tmp/hook"
+  --hook "$tmp/hook" >"$tmp/review-announcements"
+test "$(wc -l <"$tmp/review-announcements")" -eq 2
+grep -Fxq -- 'Starting review: https://github.com/acme/widgets/pull/1' "$tmp/review-announcements"
+grep -Fxq -- 'Starting review: https://github.com/acme/widgets/pull/2' "$tmp/review-announcements"
 
 PATH="$tmp/bin:$PATH" \
 GC_CITY="$watch_city" \
@@ -522,8 +525,9 @@ FAKE_CURRENT_REVIEW_PR2=brett \
 "$root/scripts/watch-review-requests.sh" \
   --repo acme/widgets \
   --state-dir "$tmp/reviewed-head" \
-  --max-dispatches 2
+  --max-dispatches 2 >"$tmp/reviewed-head-announcements"
 test ! -s "$tmp/reviewed-head/dispatched-prs"
+test ! -s "$tmp/reviewed-head-announcements"
 grep -Fq -- 'Authenticated user already reviewed the current head' "$tmp/reviewed-head/events.jsonl"
 
 PATH="$tmp/bin:$PATH" \
@@ -630,7 +634,10 @@ GH_GRAPHQL_LOG="$tmp/global-babysit-search.log" \
 "$root/scripts/watch-owned-prs.sh" \
   --all-repositories \
   --state-dir "$tmp/babysit-state" \
-  --reviewer @octocat
+  --reviewer @octocat >"$tmp/babysit-announcements"
+test "$(wc -l <"$tmp/babysit-announcements")" -eq 2
+grep -Fxq -- 'Starting babysitter: https://github.com/acme/widgets/pull/1' "$tmp/babysit-announcements"
+grep -Fxq -- 'Starting babysitter: https://github.com/acme/widgets/pull/2' "$tmp/babysit-announcements"
 grep -Fq -- 'author:brett' "$tmp/global-babysit-search.log"
 if grep -Eq -- '(repo|org|user):' "$tmp/global-babysit-search.log"; then
   printf 'Global babysit search unexpectedly included an owner scope.\n' >&2
