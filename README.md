@@ -142,6 +142,19 @@ task review:dispatch -- \
 
 Direct dispatch uses the same scope, emergency-stop, hourly budget, single-use publication authorization, and lifecycle recording as watcher dispatches. It intentionally bypasses watcher deduplication, but cannot bypass the safety gate.
 
+### Retract an automated review
+
+If automation publishes an incorrect review, retract its exact GitHub review ID:
+
+```sh
+task review:revert -- \
+  --pr https://github.com/OWNER/REPOSITORY/pull/123 \
+  --review-id REVIEW_ID \
+  --reason 'Automated review retracted.'
+```
+
+The command refuses reviews not authored by the authenticated `gh` user. It deletes that review's inline comments, then dismisses the submitted review. GitHub preserves the submitted review body as a visible dismissal entry; its API cannot delete it. A pending review is deleted instead. On protected branches, the authenticated account must be a repository administrator or explicitly allowed to dismiss reviews. The command never clears watcher state or redispatches the PR.
+
 ### Babysit one owned PR directly
 
 ```sh
