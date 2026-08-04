@@ -31,7 +31,7 @@ from review_safety import (
 import publish_review
 
 
-USAGE = "Usage: scripts/reconcile-review-approvals.sh [--dry-run]"
+USAGE = "Usage: gascity/scripts/reconcile-review-approvals.sh [--dry-run]"
 
 
 def outstanding_gates(env: Mapping[str, str] | None = None) -> list[tuple[str, dict[str, Any]]]:

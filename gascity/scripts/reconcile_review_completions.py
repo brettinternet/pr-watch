@@ -19,7 +19,7 @@ from typing import Any, Mapping
 from review_safety import canonicalize_pr_url, control_dir, emergency_active
 
 
-USAGE = "Usage: scripts/reconcile-review-completions.sh"
+USAGE = "Usage: gascity/scripts/reconcile-review-completions.sh"
 REVIEW_STEP_REF = "pr-review.review"
 REVIEW_STATES = {"APPROVED", "COMMENTED"}
 

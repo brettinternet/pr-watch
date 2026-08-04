@@ -17,7 +17,7 @@ from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instruct
 
 
 DEFAULT_INSTRUCTIONS = "Keep CI green and address valid review feedback with minimal, tested fixes."
-USAGE = """Usage: scripts/dispatch-babysit.sh --pr URL [options]
+USAGE = """Usage: gascity/scripts/dispatch-babysit.sh --pr URL [options]
 
 Dispatches the Gas City `pr-babysit` formula to a babysitter agent.
 

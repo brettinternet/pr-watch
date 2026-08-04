@@ -14,7 +14,7 @@ from watch_review_requests import env_default
 from watcher_runtime import PollingWatcher, blocklist_qualifiers, parse_blocklists
 
 
-USAGE = """Usage: scripts/watch-owned-prs.sh [--repo OWNER/REPO | --org ORG | --user USER] [options]
+USAGE = """Usage: gascity/scripts/watch-owned-prs.sh [--repo OWNER/REPO | --org ORG | --user USER] [options]
 
 Finds open pull requests authored by the authenticated GitHub user and
 dispatches one long-lived babysitter per PR and babysitting policy.

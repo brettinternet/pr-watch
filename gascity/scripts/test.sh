@@ -28,6 +28,7 @@ unset \
   PR_WATCH_PR_URL
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+repo_root=$(cd "$root/.." && pwd)
 tmp=$(mktemp -d)
 trap 'trash "$tmp" 2>/dev/null || true' EXIT
 mkdir -p "$tmp/bin"
@@ -36,7 +37,7 @@ mkdir -p "$watch_city"
 ln -s "$root/scripts" "$watch_city/scripts"
 
 # Fresh installs must resolve the same complete project toolchain.
-if rg -n '= "latest"' "$root/mise.toml"; then
+if rg -n '= "latest"' "$repo_root/mise.toml"; then
   printf 'mise.toml contains an unpinned tool.\n' >&2
   exit 1
 fi
@@ -50,9 +51,9 @@ for pin in \
   'task = "3.52.0"' \
   'uv = "0.12.1"' \
   '"npm:pyright" = "1.1.411"'; do
-  grep -Fxq -- "$pin" "$root/mise.toml"
+  grep -Fxq -- "$pin" "$repo_root/mise.toml"
 done
-grep -Fq -- '"prettier": "3.9.6"' "$root/package.json"
+grep -Fq -- '"prettier": "3.9.6"' "$repo_root/package.json"
 
 gc_log="$tmp/gc.log"
 hook_log="$tmp/hook.log"
@@ -292,7 +293,9 @@ chmod +x "$tmp/hook"
 
 # Task preflight bootstraps a committed workspace once, then starts repeatedly.
 mkdir -p "$tmp/preflight/scripts" "$tmp/preflight/cao"
-cp "$root/Taskfile.yaml" "$root/city.toml" "$root/pack.toml" "$root/lefthook.yaml" "$root/example.env" "$root/example.city.local.toml" "$tmp/preflight/"
+cp "$repo_root/Taskfile.dist.yaml" "$tmp/preflight/Taskfile.yaml"
+cp "$root/city.toml" "$root/pack.toml" "$repo_root/lefthook.yaml" \
+  "$root/example.env" "$root/example.city.local.toml" "$tmp/preflight/"
 cp "$root/scripts/preflight.sh" "$tmp/preflight/scripts/"
 cat >"$tmp/preflight/cao/Taskfile.yaml" <<'EOF'
 version: "3"

@@ -24,7 +24,7 @@ DETAIL_FIELDS = (
 
 def usage() -> str:
     return (
-        "Usage: scripts/status-review-requests.sh [--repo OWNER/REPO | --org ORG | --user USER] "
+        "Usage: gascity/scripts/status-review-requests.sh [--repo OWNER/REPO | --org ORG | --user USER] "
         "[--review-requested USER | --no-review-requested] [--search-query QUERY] "
         "[--block-org ORG] [--block-user USER] [--block-repo OWNER/REPO] "
         "[--state-dir PATH] [--stale-after SECONDS] [--json]\n"

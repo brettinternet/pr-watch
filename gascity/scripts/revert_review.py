@@ -11,7 +11,7 @@ from typing import Any
 from review_safety import SafetyError, authenticated_login, canonicalize_pr_url
 
 DEFAULT_REASON = "Automated review retracted."
-USAGE = "Usage: scripts/revert-review.sh --pr URL [--review-id ID] [--reason TEXT]"
+USAGE = "Usage: gascity/scripts/revert-review.sh --pr URL [--review-id ID] [--reason TEXT]"
 ACTIVE_STATES = {"PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED"}
 SUBMITTED_STATES = ACTIVE_STATES | {"DISMISSED"}
 

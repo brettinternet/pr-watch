@@ -31,7 +31,7 @@ from review_safety import (
 
 
 DEFAULT_INSTRUCTIONS = "Review for correctness, security, regressions, and missing tests."
-USAGE = """Usage: scripts/dispatch-review.sh --pr URL [options]
+USAGE = """Usage: gascity/scripts/dispatch-review.sh --pr URL [options]
 
 Dispatches the Gas City `pr-review` formula to a reviewer agent.
 

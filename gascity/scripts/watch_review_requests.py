@@ -23,7 +23,7 @@ from review_safety import (
 from watcher_runtime import PollingWatcher, blocklist_qualifiers, parse_blocklists
 
 
-USAGE = """Usage: scripts/watch-review-requests.sh [--repo OWNER/REPO | --org ORG | --user USER] [options]
+USAGE = """Usage: gascity/scripts/watch-review-requests.sh [--repo OWNER/REPO | --org ORG | --user USER] [options]
 
 Finds open pull requests matching the configured review-requested filter,
 dispatches each head revision and review policy once to Gas City, and records

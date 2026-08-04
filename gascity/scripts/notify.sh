@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: scripts/notify.sh --event EVENT --pr URL [--hook PATH]
+Usage: gascity/scripts/notify.sh --event EVENT --pr URL [--hook PATH]
 
 Runs an optional executable hook with PR_WATCH_EVENT and PR_WATCH_PR_URL set.
 The hook receives no shell-interpreted arguments.

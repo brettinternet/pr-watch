@@ -1,14 +1,17 @@
 # Tasks
 /Taskfile.yaml
+!gascity/Taskfile.yaml
+!cao/Taskfile.yaml
+!cao/RuntimeTaskfile.yaml
 /*.html
 
-# Gas City
+# Gas City implementation state
 .gc/
-.beads/*
-!.beads/identity.toml
-.claude/skills/
-.codex/hooks.json
-.codex/skills/
+gascity/.beads/*
+!gascity/.beads/identity.toml
+gascity/.claude/skills/
+gascity/.codex/hooks.json
+gascity/.codex/skills/
 hooks/
 
 # Beads / Dolt files (added by bd init)

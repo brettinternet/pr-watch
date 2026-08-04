@@ -24,7 +24,7 @@ from review_safety import (
 )
 
 
-USAGE = "Usage: scripts/publish-review.sh --authorization TOKEN --pr URL [--head-oid SHA] [--direct-reviewer LOGIN] [--review-file PATH]"
+USAGE = "Usage: gascity/scripts/publish-review.sh --authorization TOKEN --pr URL [--head-oid SHA] [--direct-reviewer LOGIN] [--review-file PATH]"
 
 
 def parse_args(argv: list[str]) -> tuple[str, str, str, str, str]:
