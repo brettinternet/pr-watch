@@ -19,6 +19,7 @@ if [[ ! $port =~ ^[1-9][0-9]*$ || $port -gt 65535 ]]; then
 fi
 mkdir -p "$cao_home"
 export CAO_HOME_DIR=$cao_home
+export CAO_API_PORT=$port
 
 probe() {
   curl --fail --silent --show-error --max-time 2 "$url/health" >/dev/null 2>&1 \
@@ -40,8 +41,12 @@ discard_pidfile() {
 
 start_server() {
   if probe; then
-    printf 'CAO server already running at %s\n' "$url"
-    return 0
+    if pid_is_alive; then
+      printf 'CAO server already running at %s\n' "$url"
+      return 0
+    fi
+    printf 'A healthy CAO listener is already running at %s, but this project has no live pidfile; refusing to attach.\n' "$url" >&2
+    return 1
   fi
   if [[ -e $pidfile ]] && ! pid_is_alive; then
     discard_pidfile

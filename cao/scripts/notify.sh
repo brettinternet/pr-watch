@@ -54,15 +54,17 @@ if [[ $event == reviewed || $event == babysit-ready || $event == babysit-blocked
   if [[ -z $head_oid ]] && command -v gh >/dev/null 2>&1; then
     head_oid=$(gh pr view "$pr_url" --json headRefOid --jq .headRefOid 2>/dev/null || true)
   fi
-  event_record=$(python3 - "$state_dir/events.jsonl" "$event" "$pr_url" "$head_oid" <<'PY'
+  python3 - "$state_dir/events.jsonl" "$event" "$pr_url" "$head_oid" "$hook" <<'PY'
 import fcntl
 import json
+import os
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 path = Path(sys.argv[1])
-event, pr_url, head_oid = sys.argv[2:]
+event, pr_url, head_oid, hook = sys.argv[2:]
 lock_path = path.with_suffix(path.suffix + ".lock")
 with lock_path.open("a+", encoding="utf-8") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
@@ -81,61 +83,34 @@ with lock_path.open("a+", encoding="utf-8") as lock:
             ):
                 print("existing")
                 raise SystemExit
-    print(json.dumps({
+
+    if hook:
+        if not os.access(hook, os.X_OK):
+            print(f"Notification hook is not executable: {hook}", file=sys.stderr)
+            raise SystemExit(2)
+        environment = os.environ.copy()
+        environment["PR_WATCH_EVENT"] = event
+        environment["PR_WATCH_PR_URL"] = pr_url
+        try:
+            result = subprocess.run([hook], env=environment, check=False)
+        except OSError as error:
+            print(f"Notification hook failed: {error}", file=sys.stderr)
+            raise SystemExit(1) from error
+        if result.returncode:
+            print(f"Notification hook failed with exit {result.returncode}.", file=sys.stderr)
+            raise SystemExit(result.returncode if result.returncode > 0 else 1)
+
+    record = {
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "event": event,
         "pr_url": pr_url,
         "head_oid": head_oid,
         "notification": "succeeded",
-    }, separators=(",", ":")))
-PY
-)
-  if [[ $event_record == existing ]]; then
-    exit 0
-  fi
-  if [[ -n $hook ]]; then
-    if [[ ! -x $hook ]]; then
-      printf 'Notification hook is not executable: %s\n' "$hook" >&2
-      exit 2
-    fi
-    export PR_WATCH_EVENT=$event
-    export PR_WATCH_PR_URL=$pr_url
-    "$hook"
-  fi
-  append_result=$(python3 - "$state_dir/events.jsonl" "$event_record" <<'PY'
-import fcntl
-import json
-import sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-record = json.loads(sys.argv[2])
-lock_path = path.with_suffix(path.suffix + ".lock")
-with lock_path.open("a+", encoding="utf-8") as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            try:
-                existing = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if (
-                isinstance(existing, dict)
-                and existing.get("event") == record["event"]
-                and existing.get("pr_url") == record["pr_url"]
-                and existing.get("head_oid") == record["head_oid"]
-                and existing.get("notification") == "succeeded"
-            ):
-                print("existing")
-                raise SystemExit
+    }
     with path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(record, separators=(",", ":")) + "\n")
     print("appended")
 PY
-)
-  if [[ $append_result == existing ]]; then
-    exit 0
-  fi
   exit 0
 fi
 

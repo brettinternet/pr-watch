@@ -38,8 +38,9 @@ criteria only. Write the requested UTF-8 `REVIEW.json` with exactly these keys:
 `path`, `line`, `side`, and `body`; use `RIGHT` for a current-line comment unless
 the task requires another valid side. Use `APPROVE` only when no actionable
 finding remains and confidence is high. Never use a request-changes event. When
-inline comments are disabled, use an empty `comments` array and put only
-unanchorable findings in the body. Keep the body terse and natural.
+inline comments are disabled, use an empty `comments` array and put every
+finding in the review body, including findings that could otherwise be anchored;
+do not omit or hide anchorable findings. Keep the body terse and natural.
 
 ## Publication and safety
 

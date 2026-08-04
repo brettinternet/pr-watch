@@ -60,6 +60,11 @@ def cao_command(args: Sequence[str], **kwargs: Any) -> subprocess.CompletedProce
     if provided_env is not None:
         environment.update({str(key): str(value) for key, value in provided_env.items()})
     environment["CAO_HOME_DIR"] = str(cao_home())
+    environment["CAO_API_PORT"] = (
+        environment.get("CAO_SERVER_PORT")
+        or environment.get("CAO_API_PORT")
+        or "9889"
+    )
     return subprocess.run(command, env=environment, **kwargs)
 
 

@@ -58,9 +58,20 @@ class CaoEnvironmentTests(unittest.TestCase):
             kwargs = run.call_args.kwargs
             self.assertEqual(command, ["cao", "session", "list"])
             self.assertEqual(kwargs["env"]["CAO_HOME_DIR"], str(home))
+            self.assertEqual(kwargs["env"]["CAO_API_PORT"], "9889")
             self.assertEqual(kwargs["env"]["EXTRA"], "yes")
             self.assertTrue(kwargs["capture_output"])
             self.assertTrue(kwargs["text"])
+
+    def test_cao_command_maps_server_port_to_api_port(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {"CAO_SERVER_PORT": "19999"},
+            clear=True,
+        ), mock.patch("cao_env.subprocess.run") as run:
+            cao_env.cao_command(["session", "list"])
+
+        self.assertEqual(run.call_args.kwargs["env"]["CAO_API_PORT"], "19999")
 
     def test_cao_server_command_is_not_prefixed(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch("cao_env.subprocess.run") as run:

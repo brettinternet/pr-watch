@@ -6,6 +6,7 @@ dotenv: [.env]
 
 env:
   CAO_HOME_DIR: "{{.TASKFILE_DIR}}/.cao"
+  CAO_API_PORT: "{{.CAO_SERVER_PORT}}"
 
 tasks:
   install:
