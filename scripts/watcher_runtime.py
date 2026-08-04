@@ -243,6 +243,10 @@ class PollingWatcher(ABC):
         with self.state_file.open("a") as stream:
             stream.write(self.identity_key(pr_url, revision) + "\n")
 
+    def announce_dispatch(self, action: str, pr_url: str) -> None:
+        print(f"Starting {action}: {pr_url}")
+
+
     @abstractmethod
     def dispatch_once(self) -> bool:
         raise NotImplementedError
