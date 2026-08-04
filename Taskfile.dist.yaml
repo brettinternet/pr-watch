@@ -4,6 +4,11 @@ version: "3"
 
 dotenv: [.env]
 
+includes:
+  cao:
+    taskfile: cao/Taskfile.yaml
+    dir: cao
+
 tasks:
   default:
     silent: true
@@ -18,6 +23,7 @@ tasks:
       - task: create-env-file
       - task: create-city-local-toml
       - ./scripts/preflight.sh
+      - task: cao:init
 
   city:init:
     desc: Initialize and register local Gas City and Beads state
@@ -132,7 +138,9 @@ tasks:
 
   typecheck:
     desc: Check Python types
-    cmd: PYTHONPATH=scripts pyright scripts/*.py tests/*.py
+    cmds:
+      - PYTHONPATH=scripts pyright scripts/*.py tests/*.py
+      - PYTHONPATH=cao/scripts pyright cao/scripts/*.py cao/tests/*.py
 
   test:
     desc: Run Python unit and watcher integration tests
@@ -142,7 +150,9 @@ tasks:
 
   test:unit:
     desc: Run Python unit tests
-    cmd: mise exec uv -- uv run --no-config --no-env-file --no-python-downloads --python "$(mise which python)" python -B -m unittest discover -s tests -p 'test_*.py' -v
+    cmds:
+      - mise exec uv -- uv run --no-config --no-env-file --no-python-downloads --python "$(mise which python)" python -B -m unittest discover -s tests -p 'test_*.py' -v
+      - mise exec uv -- uv run --no-config --no-env-file --no-python-downloads --python "$(mise which python)" python -B -m unittest discover -s cao/tests -t cao -p 'test_*.py' -v
 
   create-env-file:
     desc: Create local environment variable file

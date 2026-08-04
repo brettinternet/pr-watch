@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import cao_env  # noqa: E402
+
+
+class CaoEnvironmentTests(unittest.TestCase):
+    def test_paths_are_rooted_at_cao_directory(self) -> None:
+        expected_root = ROOT
+        self.assertEqual(cao_env.cao_root(), expected_root)
+
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(cao_env.cao_home(), expected_root / ".cao")
+            self.assertEqual(cao_env.control_dir(), expected_root / ".pr-watch" / "control")
+            self.assertEqual(cao_env.default_state_dir("review-requests"), expected_root / ".pr-watch" / "review-requests")
+            self.assertEqual(cao_env.default_state_dir("owned-prs"), expected_root / ".pr-watch" / "owned-prs")
+
+    def test_environment_overrides_are_respected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "cao-home"
+            control = Path(directory) / "control"
+            with mock.patch.dict(
+                os.environ,
+                {"CAO_HOME_DIR": str(home), "PR_WATCH_CONTROL_DIR": str(control)},
+                clear=True,
+            ):
+                self.assertEqual(cao_env.cao_home(), home)
+                self.assertEqual(cao_env.control_dir(), control)
+
+    def test_unknown_state_kind_and_provider_fail_closed(self) -> None:
+        with self.assertRaises(ValueError):
+            cao_env.default_state_dir("other")
+        self.assertEqual(cao_env.map_provider("claude"), "claude_code")
+        self.assertEqual(cao_env.map_provider("codex"), "codex")
+        self.assertEqual(cao_env.map_provider("mock"), "mock_cli")
+        with self.assertRaises(ValueError):
+            cao_env.map_provider("omp")
+
+    def test_cao_command_injects_project_home_and_preserves_kwargs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "cao-home"
+            with mock.patch.dict(os.environ, {"CAO_HOME_DIR": str(home)}, clear=True), mock.patch(
+                "cao_env.subprocess.run"
+            ) as run:
+                cao_env.cao_command(["session", "list"], env={"EXTRA": "yes"}, capture_output=True, text=True)
+
+            run.assert_called_once()
+            command, = run.call_args.args
+            kwargs = run.call_args.kwargs
+            self.assertEqual(command, ["cao", "session", "list"])
+            self.assertEqual(kwargs["env"]["CAO_HOME_DIR"], str(home))
+            self.assertEqual(kwargs["env"]["EXTRA"], "yes")
+            self.assertTrue(kwargs["capture_output"])
+            self.assertTrue(kwargs["text"])
+
+    def test_cao_server_command_is_not_prefixed(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch("cao_env.subprocess.run") as run:
+            cao_env.cao_command(["cao-server", "--port", "9889"])
+
+        self.assertEqual(run.call_args.args[0], ["cao-server", "--port", "9889"])
+
+    def test_parse_session_name_is_safe(self) -> None:
+        self.assertEqual(
+            cao_env.parse_session_name("Starting\nSession created: review-123\n"),
+            "review-123",
+        )
+        self.assertEqual(cao_env.parse_session_name("Session created:\n"), "")
+        self.assertEqual(cao_env.parse_session_name("Session creation failed"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
