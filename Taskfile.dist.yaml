@@ -78,6 +78,9 @@ tasks:
   review:status:
     desc: Show requested-review and runner status
     cmd: ./scripts/status-review-requests.sh {{.CLI_ARGS}}
+  review:revert:
+    desc: Retract one authenticated GitHub review (task review:revert -- --pr URL --review-id ID)
+    cmd: ./scripts/revert-review.sh {{.CLI_ARGS}}
 
   babysit:dispatch:
     desc: Dispatch one owned-PR babysitter
