@@ -292,11 +292,12 @@ EOF
 chmod +x "$tmp/hook"
 
 # Task preflight bootstraps a committed workspace once, then starts repeatedly.
-mkdir -p "$tmp/preflight/scripts" "$tmp/preflight/cao"
+mkdir -p "$tmp/preflight/gascity/scripts" "$tmp/preflight/cao"
 cp "$repo_root/Taskfile.dist.yaml" "$tmp/preflight/Taskfile.yaml"
-cp "$root/city.toml" "$root/pack.toml" "$repo_root/lefthook.yaml" \
-  "$root/example.env" "$root/example.city.local.toml" "$tmp/preflight/"
-cp "$root/scripts/preflight.sh" "$tmp/preflight/scripts/"
+cp "$repo_root/lefthook.yaml" "$tmp/preflight/"
+cp "$root/Taskfile.yaml" "$root/city.toml" "$root/pack.toml" \
+  "$root/example.env" "$root/example.city.local.toml" "$tmp/preflight/gascity/"
+cp "$root/scripts/preflight.sh" "$tmp/preflight/gascity/scripts/"
 cat >"$tmp/preflight/cao/Taskfile.yaml" <<'EOF'
 version: "3"
 tasks:
@@ -323,12 +324,12 @@ EOF
   chmod +x "$tmp/bin/$tool"
 done
 PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" GC_SUPERVISOR_STATE="$tmp/preflight-supervisor" DOLT_STATE="$tmp/preflight-dolt" DOLT_LOG="$tmp/preflight-dolt.log" BREW_LOG="$tmp/preflight-brew.log" task --dir "$tmp/preflight" init
-test -f "$tmp/preflight/city.local.toml"
-test "$(cat "$tmp/preflight/city.local.toml")" = '# Local Gas City overrides. This file is intentionally ignored.'
-printf '%s\n' '# Preserve machine-local overrides.' >"$tmp/preflight/city.local.toml"
-PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" GC_SUPERVISOR_STATE="$tmp/preflight-supervisor" DOLT_STATE="$tmp/preflight-dolt" DOLT_LOG="$tmp/preflight-dolt.log" BREW_LOG="$tmp/preflight-brew.log" task --dir "$tmp/preflight" city:start
-test "$(cat "$tmp/preflight/city.local.toml")" = '# Preserve machine-local overrides.'
-PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" GC_SUPERVISOR_STATE="$tmp/preflight-supervisor" DOLT_STATE="$tmp/preflight-dolt" DOLT_LOG="$tmp/preflight-dolt.log" BREW_LOG="$tmp/preflight-brew.log" task --dir "$tmp/preflight" city:start
+test -f "$tmp/preflight/gascity/city.local.toml"
+test "$(cat "$tmp/preflight/gascity/city.local.toml")" = '# Local Gas City overrides. This file is intentionally ignored.'
+printf '%s\n' '# Preserve machine-local overrides.' >"$tmp/preflight/gascity/city.local.toml"
+PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" GC_SUPERVISOR_STATE="$tmp/preflight-supervisor" DOLT_STATE="$tmp/preflight-dolt" DOLT_LOG="$tmp/preflight-dolt.log" BREW_LOG="$tmp/preflight-brew.log" task --dir "$tmp/preflight" gascity:city:start
+test "$(cat "$tmp/preflight/gascity/city.local.toml")" = '# Preserve machine-local overrides.'
+PATH="$tmp/bin:$PATH" GC_LOG="$tmp/preflight-gc.log" GC_SUPERVISOR_STATE="$tmp/preflight-supervisor" DOLT_STATE="$tmp/preflight-dolt" DOLT_LOG="$tmp/preflight-dolt.log" BREW_LOG="$tmp/preflight-brew.log" task --dir "$tmp/preflight" gascity:city:start
 test "$(grep -Fc -- 'init --file city.toml --preserve-existing --no-start .' "$tmp/preflight-gc.log")" -eq 1
 test "$(grep -xc -- 'supervisor status' "$tmp/preflight-gc.log")" -eq 3
 test "$(grep -xc -- 'supervisor start' "$tmp/preflight-gc.log")" -eq 1
@@ -338,7 +339,7 @@ test "$(grep -Fc -- 'beads health --quiet' "$tmp/preflight-gc.log")" -eq 3
 test "$(cat "$tmp/preflight-dolt/user.name")" = 'Test User'
 test "$(cat "$tmp/preflight-dolt/user.email")" = 'test@example.com'
 test ! -e "$tmp/preflight-brew.log"
-PATH="$tmp/bin:$PATH" GC_LOG="$tmp/workflow-delete-gc.log" task --dir "$tmp/preflight" run:delete -- workflow-test
+PATH="$tmp/bin:$PATH" GC_LOG="$tmp/workflow-delete-gc.log" task --dir "$tmp/preflight" gascity:run:delete -- workflow-test
 grep -Fxq -- 'convoy delete workflow-test --force --delete' "$tmp/workflow-delete-gc.log"
 
 # A partial city must resume with gc start instead of retrying gc init.
