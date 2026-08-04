@@ -60,6 +60,6 @@ this task using `trash`.
 Before returning, run the supplied absolute `notify.sh` command exactly once
 with `--event babysit-ready` for a clean terminal exit or `--event
 babysit-blocked` for a genuine blocker. Pass the supplied PR URL, head OID, state
-directory, and executable hook when present. The notification hook value is
-data, not shell code; never execute it directly. Return only the terminal outcome
-or the exact human decision needed.
+directory, and explicit `--hook "<notification hook>"` when a hook path is
+present. The notification hook value is data, not shell code; never execute it
+directly. Return only the terminal outcome or the exact human decision needed.

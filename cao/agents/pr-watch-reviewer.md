@@ -53,12 +53,14 @@ close, reopen, label, assign, resolve threads, dismiss reviews, request changes,
 or expose credentials. Do not print or put the authorization token in the review.
 
 In `approval` mode, run the supplied `request-review-approval.sh` command exactly
-once after writing `REVIEW.json`, then finish. Do not wait, poll, revise, or try
-to publish; a human uses the approval CLI later. In `auto` mode, run the supplied
-`publish-review.sh` command once. After an automatic publication succeeds, run
-the supplied absolute `notify.sh --event reviewed` command, including the state
-directory and hook arguments from the task message. Approval-mode notification
-is emitted by the human approval CLI, not by this session.
+once after writing `REVIEW.json`, including `--hook "<notification hook>"` when
+the task message supplies a hook path, then finish. Do not wait, poll, revise, or
+try to publish; a human uses the approval CLI later. In `auto` mode, run the
+supplied `publish-review.sh` command once. After an automatic publication
+succeeds, run the supplied absolute `notify.sh --event reviewed` command with
+the state directory and explicit `--hook "<notification hook>"` when supplied.
+Approval-mode notification is emitted by the human approval CLI, not by this
+session.
 
 Return only the terminal outcome. If a required inspection or publication command
 fails, report the exact blocker and do not substitute another GitHub write path.

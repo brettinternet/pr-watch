@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 PROVIDER_MAP: dict[str, str] = {
     "claude": "claude_code",
@@ -45,6 +45,31 @@ def map_provider(name: str) -> str:
     except KeyError as exc:
         supported = ", ".join(PROVIDER_MAP)
         raise ValueError(f"Unsupported provider {name!r}; expected one of: {supported}") from exc
+
+def resolve_notification_hook(
+    explicit: str = "",
+    *,
+    env: Mapping[str, str] | None = None,
+    root: Path | None = None,
+) -> str:
+    """Resolve an executable hook, failing closed for partial Pushover config."""
+    values = os.environ if env is None else env
+    hook = str(explicit or values.get("PR_WATCH_HOOK", "")).strip()
+    if not hook:
+        token = values.get("PUSHOVER_TOKEN", "").strip()
+        user_key = values.get("PUSHOVER_USER_KEY", "").strip()
+        if token or user_key:
+            if not token or not user_key:
+                raise ValueError("Set both PUSHOVER_TOKEN and PUSHOVER_USER_KEY to enable Pushover notifications.")
+            hook = str((root or cao_root()) / "scripts" / "pushover-hook.sh")
+    if not hook:
+        return ""
+    path = Path(hook).expanduser()
+    if not path.is_absolute():
+        path = path.resolve()
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError(f"Notification hook is not executable: {path}")
+    return str(path)
 
 
 def cao_command(args: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:

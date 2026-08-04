@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from cao_env import cao_root, default_state_dir
+from cao_env import cao_root, default_state_dir, resolve_notification_hook
 from review_safety import (
     SAFETY_EXIT_CODE,
     SCOPE_VARS,
@@ -27,16 +27,17 @@ from review_safety import (
     safety_lock,
 )
 
-USAGE = "Usage: scripts/request-review-approval.sh --authorization TOKEN --pr URL --head-oid SHA [--direct-reviewer LOGIN] --review-file PATH"
+USAGE = "Usage: scripts/request-review-approval.sh --authorization TOKEN --pr URL --head-oid SHA [--direct-reviewer LOGIN] [--hook PATH] --review-file PATH"
 
 
-def parse_args(argv: list[str]) -> tuple[str, str, str, str, str]:
-    token = pr_url = head_oid = direct_reviewer = review_file = ""
+def parse_args(argv: list[str]) -> tuple[str, str, str, str, str, str]:
+    token = pr_url = head_oid = direct_reviewer = hook = review_file = ""
     names = {
         "--authorization": "token",
         "--pr": "pr_url",
         "--head-oid": "head_oid",
         "--direct-reviewer": "direct_reviewer",
+        "--hook": "hook",
         "--review-file": "review_file",
     }
     index = 0
@@ -56,10 +57,12 @@ def parse_args(argv: list[str]) -> tuple[str, str, str, str, str]:
             head_oid = value
         elif key == "direct_reviewer":
             direct_reviewer = value
+        elif key == "hook":
+            hook = value
         else:
             review_file = value
         index += 2
-    return token, pr_url, head_oid, direct_reviewer, review_file
+    return token, pr_url, head_oid, direct_reviewer, hook, review_file
 
 
 def _render_review(review: dict, digest: str, canonical: str, head_oid: str) -> str:
@@ -98,9 +101,14 @@ def _append_event(state_dir: Path, *, canonical: str, head_oid: str, digest: str
                 output.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
         finally:
             fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
-
-
-def _notify(environment: dict[str, str], *, canonical: str, head_oid: str, state_dir: Path) -> None:
+def _notify(
+    environment: dict[str, str],
+    *,
+    canonical: str,
+    head_oid: str,
+    state_dir: Path,
+    hook: str = "",
+) -> None:
     command = [
         str(cao_root() / "scripts" / "notify.sh"),
         "--event",
@@ -112,7 +120,6 @@ def _notify(environment: dict[str, str], *, canonical: str, head_oid: str, state
         "--state-dir",
         str(state_dir),
     ]
-    hook = environment.get("PR_WATCH_HOOK", "").strip()
     if hook:
         command.extend(["--hook", hook])
     try:
@@ -122,13 +129,25 @@ def _notify(environment: dict[str, str], *, canonical: str, head_oid: str, state
         pass
 
 
-def send_request(pr_url: str, head_oid: str, review: object, *, token: str, direct_reviewer: str = "") -> dict[str, str]:
+def send_request(
+    pr_url: str,
+    head_oid: str,
+    review: object,
+    *,
+    token: str,
+    direct_reviewer: str = "",
+    hook: str = "",
+) -> dict[str, str]:
     canonical = canonicalize_pr_url(pr_url)
     review = canonical_review(review)
     if not head_oid.strip() or review["commit_id"] != head_oid:
         raise SafetyError("Review approval is bound to a different PR head")
     digest = review_digest(review)
     environment = publication_environment()
+    try:
+        selected_hook = resolve_notification_hook(hook, env=environment, root=cao_root())
+    except ValueError as error:
+        raise SafetyError(str(error)) from error
     with safety_lock(environment) as directory:
         if emergency_active(environment):
             raise SafetyError("Emergency stop is active")
@@ -150,24 +169,31 @@ def send_request(pr_url: str, head_oid: str, review: object, *, token: str, dire
             raise SafetyError("Review authorization already owns an outstanding approval draft; issue a new authorization to request a revised draft")
         path = directory / "review-authorizations.json"
         authorizations = json.loads(path.read_text(encoding="utf-8"))
-        authorizations[token].update({"review": review, "review_digest": digest, "requested_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+        authorizations[token].update(
+            {
+                "review": review,
+                "review_digest": digest,
+                "requested_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "notification_hook": selected_hook,
+            }
+        )
         _atomic_write(path, authorizations)
         state_dir = _state_dir(environment)
         _append_event(state_dir, canonical=canonical, head_oid=head_oid, digest=digest)
-        _notify(environment, canonical=canonical, head_oid=head_oid, state_dir=state_dir)
+        _notify(environment, canonical=canonical, head_oid=head_oid, state_dir=state_dir, hook=selected_hook)
         return {"digest": digest, "reused": "false"}
 
 
 def main(argv: list[str]) -> int:
     try:
-        token, pr_url, head_oid, direct_reviewer, review_file = parse_args(argv)
+        token, pr_url, head_oid, direct_reviewer, hook, review_file = parse_args(argv)
         if not token or not pr_url or not review_file:
             raise SafetyError("Authorization, PR, and review file are required")
         try:
             review = json.loads(Path(review_file).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise SafetyError(f"Review file is not readable JSON: {review_file}") from exc
-        result = send_request(pr_url, head_oid, review, token=token, direct_reviewer=direct_reviewer)
+        result = send_request(pr_url, head_oid, review, token=token, direct_reviewer=direct_reviewer, hook=hook)
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
         return 0
     except SafetyError as exc:

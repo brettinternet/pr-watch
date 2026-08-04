@@ -11,7 +11,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name
+from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name, resolve_notification_hook
 from dispatch_review import append_jsonl, emit_event, fail, json_compact
 from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instructions, policy_hash
 from review_safety import SafetyError, canonicalize_pr_url
@@ -31,7 +31,7 @@ Instructions:
 $instructions
 
 Use the provided workdir for the checkout. Notify lifecycle events only with:
-$notify_script --event babysit-ready|babysit-blocked --pr "$pr_url" --head-oid "$head_oid_arg" --state-dir "$state_dir"
+$notify_script --event babysit-ready|babysit-blocked --pr "$pr_url" --head-oid "$head_oid_arg" --state-dir "$state_dir"$hook_arg
 Never merge, force-push, dismiss reviews, or write outside the source branch.
 """
 )
@@ -140,11 +140,10 @@ def main(argv: list[str]) -> int:
     if values["reviewer"] and not reviewer:
         return fail("--reviewer must name a GitHub user.")
     values["reviewer"] = reviewer
-    hook = str(values["hook"])
-    if hook and not os.access(hook, os.X_OK):
-        return fail(f"Notification hook is not executable: {hook}")
-    if hook and not os.path.isabs(hook):
-        hook = os.path.abspath(hook)
+    try:
+        hook = resolve_notification_hook(str(values["hook"]), env=os.environ, root=cao_root())
+    except ValueError as error:
+        return fail(str(error))
 
     try:
         pr_url = canonicalize_pr_url(str(values["pr_url"]))
@@ -179,6 +178,7 @@ def main(argv: list[str]) -> int:
     }
     workdir = cao_root() / ".work" / f"{pr_url.split('/')[3]}-{pr_url.split('/')[4]}-{pr_url.rsplit('/', 1)[1]}"
     workdir.mkdir(parents=True, exist_ok=True)
+    hook_arg = f' --hook "{hook}"' if hook else ""
     message = BABYSIT_MESSAGE_TEMPLATE.substitute(
         pr_url=pr_url,
         head_oid=head_oid or "unknown",
@@ -188,6 +188,7 @@ def main(argv: list[str]) -> int:
         state_dir=str(state_dir),
         instructions=str(values["instructions"]),
         notify_script=str(cao_root() / "scripts" / "notify.sh"),
+        hook_arg=hook_arg,
     )
     launch_command = [
         "launch",
@@ -197,6 +198,7 @@ def main(argv: list[str]) -> int:
         cao_provider,
         "--headless",
         "--async",
+        "--auto-approve",
         "--working-directory",
         str(workdir),
         message,
@@ -225,9 +227,12 @@ def main(argv: list[str]) -> int:
     notify = str(cao_root() / "scripts" / "notify.sh")
     notify_env = os.environ.copy()
     notify_env["PR_WATCH_HOOK"] = hook
+    notify_command = [notify, "--event", "dispatched", "--pr", pr_url, "--head-oid", head_oid, "--state-dir", str(state_dir)]
+    if hook:
+        notify_command.extend(["--hook", hook])
     try:
         notification = subprocess.run(
-            [notify, "--event", "dispatched", "--pr", pr_url, "--head-oid", head_oid, "--state-dir", str(state_dir)],
+            notify_command,
             env=notify_env,
             check=False,
         )
@@ -241,4 +246,3 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
-        "--auto-approve",

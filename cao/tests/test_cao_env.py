@@ -36,6 +36,29 @@ class CaoEnvironmentTests(unittest.TestCase):
                 self.assertEqual(cao_env.cao_home(), home)
                 self.assertEqual(cao_env.control_dir(), control)
 
+    def test_notification_hook_resolution_is_absolute_and_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            hook = root / "custom-hook.sh"
+            hook.write_text("#!/bin/sh\n", encoding="utf-8")
+            hook.chmod(0o755)
+            pushover = root / "scripts" / "pushover-hook.sh"
+            pushover.parent.mkdir()
+            pushover.write_text("#!/bin/sh\n", encoding="utf-8")
+            pushover.chmod(0o755)
+            self.assertEqual(
+                cao_env.resolve_notification_hook(str(hook), env={}, root=root),
+                str(hook),
+            )
+            self.assertEqual(
+                cao_env.resolve_notification_hook(
+                    env={"PUSHOVER_TOKEN": "token", "PUSHOVER_USER_KEY": "user"}, root=root
+                ),
+                str(pushover),
+            )
+            with self.assertRaisesRegex(ValueError, "Set both PUSHOVER_TOKEN"):
+                cao_env.resolve_notification_hook(env={"PUSHOVER_TOKEN": "token"}, root=root)
+
     def test_unknown_state_kind_and_provider_fail_closed(self) -> None:
         with self.assertRaises(ValueError):
             cao_env.default_state_dir("other")

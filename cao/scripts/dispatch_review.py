@@ -18,7 +18,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name
+from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name, resolve_notification_hook
 from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instructions, policy_hash
 from review_safety import (
     RATE_LIMIT_EXIT_CODE,
@@ -49,8 +49,8 @@ Instructions:
 $instructions
 Use only these publication commands:
 - automatic mode: $publish_script --authorization "$authorization" --pr "$pr_url" --head-oid "$head_oid" --direct-reviewer "$direct_reviewer_arg" --review-file "$review_file"
-- approval mode: $approval_script --authorization "$authorization" --pr "$pr_url" --head-oid "$head_oid" --direct-reviewer "$direct_reviewer_arg" --review-file "$review_file"
-After automatic publication, notify with: $notify_script --event reviewed --pr "$pr_url" --head-oid "$head_oid" --state-dir "$state_dir"
+- approval mode: $approval_script --authorization "$authorization" --pr "$pr_url" --head-oid "$head_oid" --direct-reviewer "$direct_reviewer_arg" --review-file "$review_file"$hook_arg
+After automatic publication, notify with: $notify_script --event reviewed --pr "$pr_url" --head-oid "$head_oid" --state-dir "$state_dir"$hook_arg
 The approval request is sent exactly once; do not wait or poll after requesting it.
 """
 )
@@ -270,18 +270,10 @@ def main(argv: list[str]) -> int:
     if not pr_url:
         return fail("A pull-request URL is required (--pr or PR_WATCH_PR_URL).")
 
-    hook = str(values["hook"])
-    pushover_token = os.environ.get("PUSHOVER_TOKEN", "")
-    pushover_user = os.environ.get("PUSHOVER_USER_KEY", "")
-    if not hook and (pushover_token or pushover_user):
-        if not pushover_token or not pushover_user:
-            return fail("Set both PUSHOVER_TOKEN and PUSHOVER_USER_KEY to enable Pushover notifications.")
-        hook = str(cao_root() / "scripts" / "pushover-hook.sh")
-
-    if hook and not os.access(hook, os.X_OK):
-        return fail(f"Notification hook is not executable: {hook}")
-    if hook and not os.path.isabs(hook):
-        hook = os.path.abspath(hook)
+    try:
+        hook = resolve_notification_hook(str(values["hook"]), env=os.environ, root=cao_root())
+    except ValueError as error:
+        return fail(str(error))
 
     try:
         pr_url = canonicalize_pr_url(str(values["pr_url"]))
@@ -363,6 +355,7 @@ def main(argv: list[str]) -> int:
     workdir.mkdir(parents=True, exist_ok=True)
     review_file = workdir / "REVIEW.json"
     notification_hook = hook or "none"
+    hook_arg = f' --hook "{hook}"' if hook else ""
     message = REVIEW_MESSAGE_TEMPLATE.substitute(
         pr_url=pr_url,
         head_oid=head_oid,
@@ -378,6 +371,7 @@ def main(argv: list[str]) -> int:
         publish_script=str(cao_root() / "scripts" / "publish-review.sh"),
         approval_script=str(cao_root() / "scripts" / "request-review-approval.sh"),
         notify_script=str(cao_root() / "scripts" / "notify.sh"),
+        hook_arg=hook_arg,
     )
     launch_command = [
         "launch",
@@ -387,6 +381,7 @@ def main(argv: list[str]) -> int:
         cao_provider,
         "--headless",
         "--async",
+        "--auto-approve",
         "--working-directory",
         str(workdir),
         message,
@@ -424,9 +419,12 @@ def main(argv: list[str]) -> int:
     notify_env = os.environ.copy()
     notify_env["PR_WATCH_HOOK"] = hook
     notify_env["PR_WATCH_STATE_DIR"] = str(state_dir)
+    notify_command = [notify, "--event", "dispatched", "--pr", pr_url, "--head-oid", head_oid, "--state-dir", str(state_dir)]
+    if hook:
+        notify_command.extend(["--hook", hook])
     try:
         notification = subprocess.run(
-            [notify, "--event", "dispatched", "--pr", pr_url, "--head-oid", head_oid, "--state-dir", str(state_dir)],
+            notify_command,
             env=notify_env,
             check=False,
         )
@@ -440,4 +438,3 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
-        "--auto-approve",

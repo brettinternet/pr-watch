@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 from typing import cast
 
-from cao_env import cao_root, default_state_dir
+from cao_env import cao_root, default_state_dir, resolve_notification_hook
 from instruction_policy import (
     DEFAULT_VOICE_INSTRUCTIONS_FILE,
     compose_instruction_text,
@@ -254,14 +254,11 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         raise SystemExit(2)
     config["timeout"] = parse_duration(config["timeout_minutes"], config["timeout_seconds"], 35791394, 2147483647, "--timeout", minute_label="--timeout-minutes")
     config["jitter"] = parse_duration(config["jitter_minutes"], config["jitter_seconds"], 546, 32767, "--jitter", minute_label="--jitter-minutes")
-    hook = str(config["hook"])
-    if hook and not (os.path.isfile(hook) and os.access(hook, os.X_OK)):
-        print(f"Notification hook is not executable: {hook}", file=sys.stderr)
+    try:
+        config["hook"] = resolve_notification_hook(str(config["hook"]), env=env, root=cao_root())
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
         raise SystemExit(2)
-    if hook:
-        config["hook"] = os.path.abspath(hook)
-    elif os.environ.get("PUSHOVER_TOKEN") and os.environ.get("PUSHOVER_USER_KEY"):
-        config["hook"] = str(cao_root() / "scripts" / "pushover-hook.sh")
     config["limit"] = int(limit)
     config["max_dispatches"] = int(max_dispatches)
     return config

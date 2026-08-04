@@ -39,6 +39,21 @@ class WatchersCaoTests(unittest.TestCase):
         self.assertEqual(Path(str(config["state_dir"])), ROOT / ".pr-watch" / "owned-prs")
         self.assertNotIn("target", config)
 
+    def test_watchers_select_pushover_hook_when_credentials_are_paired(self) -> None:
+        environment = {
+            "PR_WATCH_REPOSITORY": "acme/widgets",
+            "PUSHOVER_TOKEN": "token",
+            "PUSHOVER_USER_KEY": "user",
+        }
+        with mock.patch.dict(os.environ, environment, clear=True):
+            review = watch_review_requests.parse_args(["--repo", "acme/widgets"])
+            babysit = watch_owned_prs.parse_args(["--repo", "acme/widgets"])
+        assert review is not None
+        assert babysit is not None
+        expected = str(ROOT / "scripts" / "pushover-hook.sh")
+        self.assertEqual(review["hook"], expected)
+        self.assertEqual(babysit["hook"], expected)
+
     def test_review_search_args_and_dedup_identity_match_root_behavior(self) -> None:
         with tempfile.TemporaryDirectory() as state:
             with mock.patch.dict(os.environ, {}, clear=True):

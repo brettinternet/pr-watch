@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from cao_env import cao_root, default_state_dir
+from cao_env import cao_root, default_state_dir, resolve_notification_hook
 from publish_review import _head_and_state, post_review
 from request_review_approval import _render_review
 from review_safety import (
@@ -64,7 +64,14 @@ def _single_pending(environment: dict[str, str], canonical: str) -> tuple[str, d
     return found[0]
 
 
-def _notify(environment: dict[str, str], *, event: str, canonical: str, head_oid: str) -> None:
+def _notify(
+    environment: dict[str, str],
+    *,
+    event: str,
+    canonical: str,
+    head_oid: str,
+    hook: str = "",
+) -> None:
     command = [
         str(cao_root() / "scripts" / "notify.sh"),
         "--event",
@@ -76,9 +83,13 @@ def _notify(environment: dict[str, str], *, event: str, canonical: str, head_oid
         "--state-dir",
         str(_state_dir(environment)),
     ]
-    hook = environment.get("PR_WATCH_HOOK", "").strip()
-    if hook:
-        command.extend(["--hook", hook])
+    explicit_hook = "" if hook.strip() == "none" else hook
+    try:
+        selected_hook = resolve_notification_hook(explicit_hook, env=environment, root=cao_root())
+    except ValueError:
+        return
+    if selected_hook:
+        command.extend(["--hook", selected_hook])
     try:
         subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
     except OSError:
@@ -154,7 +165,13 @@ def _approve(environment: dict[str, str], canonical: str) -> int:
     if result:
         print(f"Could not publish review (exit {result})", file=sys.stderr)
         return result
-    _notify(environment, event="reviewed", canonical=canonical, head_oid=current_head)
+    _notify(
+        environment,
+        event="reviewed",
+        canonical=canonical,
+        head_oid=current_head,
+        hook=str(record.get("notification_hook", "")),
+    )
     print(f"Approved and published review for {canonical}")
     return 0
 

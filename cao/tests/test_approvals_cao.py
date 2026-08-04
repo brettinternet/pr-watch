@@ -78,6 +78,46 @@ class ApprovalsCaoTests(unittest.TestCase):
                 rendered = "".join(call.args[0] for call in output.write.call_args_list)
                 self.assertEqual(rendered, "No pending review approvals.\n")
 
+
+    def test_approval_notify_resolves_pushover_hook(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            environment = self.env(
+                control,
+                state,
+                PUSHOVER_TOKEN="token",
+                PUSHOVER_USER_KEY="user",
+            )
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                approvals.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")
+            ) as run:
+                approvals._notify(environment, event="reviewed", canonical=PR, head_oid=HEAD)
+            command = run.call_args.args[0]
+            self.assertEqual(command[-2:], ["--hook", str(approvals.cao_root() / "scripts" / "pushover-hook.sh")])
+
+    def test_request_persists_explicit_hook_and_forwards_it(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as hooks:
+            hook = Path(hooks) / "notify.sh"
+            hook.write_text("#!/bin/sh\n", encoding="utf-8")
+            hook.chmod(0o755)
+            environment = self.env(control, state)
+            token = review_safety.reserve_dispatch_and_issue_authorization(
+                PR,
+                "repository:acme/widgets",
+                post_mode="approval",
+                head_oid=HEAD,
+                now=100,
+                env=environment,
+            )
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                request_review_approval.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, "", ""),
+            ) as run:
+                request_review_approval.send_request(PR, HEAD, REVIEW, token=token, hook=str(hook))
+            record = json.loads((Path(control) / "review-authorizations.json").read_text(encoding="utf-8"))[token]
+            self.assertEqual(record["notification_hook"], str(hook))
+            command = run.call_args.args[0]
+            self.assertEqual(command[-2:], ["--hook", str(hook)])
     def test_approve_posts_exactly_the_stored_draft_and_notifies(self) -> None:
         with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
             environment = self.env(control, state)

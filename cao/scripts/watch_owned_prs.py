@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import cast
 
-from cao_env import cao_root, default_state_dir, map_provider
+from cao_env import cao_root, default_state_dir, map_provider, resolve_notification_hook
 from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instruction_text, policy_hash, read_voice_instructions
 from watch_review_requests import env_default
 from watcher_runtime import PollingWatcher, blocklist_qualifiers, parse_blocklists
@@ -186,12 +186,11 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         print("--reviewer must name a GitHub user.", file=sys.stderr)
         raise SystemExit(2)
     config["reviewer"] = reviewer
-    hook = str(config["hook"])
-    if hook and not (os.path.isfile(hook) and os.access(hook, os.X_OK)):
-        print(f"Notification hook is not executable: {hook}", file=sys.stderr)
+    try:
+        config["hook"] = resolve_notification_hook(str(config["hook"]), env=env, root=cao_root())
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
         raise SystemExit(2)
-    if hook:
-        config["hook"] = os.path.abspath(hook)
     return config
 
 
