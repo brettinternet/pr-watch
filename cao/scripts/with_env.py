@@ -39,9 +39,8 @@ def _expand_escapes(value: str) -> str:
     return _UNESCAPE.sub(lambda match: match.group(1), value)
 
 
-def _quoted_value(value: str, line_number: int, variables: Mapping[str, str]) -> str:
+def _closing_quote(value: str) -> int:
     quote = value[0]
-    closing = -1
     for index in range(1, len(value)):
         if value[index] != quote:
             continue
@@ -51,8 +50,12 @@ def _quoted_value(value: str, line_number: int, variables: Mapping[str, str]) ->
                 break
             backslashes += 1
         if backslashes % 2 == 0:
-            closing = index
-            break
+            return index
+    return -1
+
+
+def _quoted_value(value: str, line_number: int, variables: Mapping[str, str]) -> str:
+    closing = _closing_quote(value)
     if closing < 0:
         raise DotenvError(f"unterminated quote on line {line_number}")
 
@@ -61,16 +64,19 @@ def _quoted_value(value: str, line_number: int, variables: Mapping[str, str]) ->
         raise DotenvError(f"unexpected characters after quoted value on line {line_number}")
 
     parsed = value[1:closing]
-    if quote == '"':
+    if value[0] == '"':
         return _expand_variables(_expand_escapes(parsed), variables)
     return parsed
 
-
 def parse_dotenv(content: str) -> dict[str, str]:
     variables: dict[str, str] = {}
-    for line_number, raw_line in enumerate(content.splitlines(), 1):
-        line = raw_line.lstrip(" \t\v\f\r")
+    lines = content.replace("\r\n", "\n").split("\n")
+    line_index = 0
+    while line_index < len(lines):
+        line_number = line_index + 1
+        line = lines[line_index].lstrip(" \t\v\f\r")
         if not line or line.startswith("#"):
+            line_index += 1
             continue
         if line.startswith("export") and len(line) > len("export") and line[len("export")] in " \t\v\f\r":
             line = line[len("export") :].lstrip(" \t\v\f\r")
@@ -84,7 +90,13 @@ def parse_dotenv(content: str) -> dict[str, str]:
 
         value = raw_value.lstrip(" \t\v\f\r")
         if value.startswith(("'", '"')):
-            parsed = _quoted_value(value, line_number, variables)
+            quoted = value
+            while _closing_quote(quoted) < 0:
+                line_index += 1
+                if line_index >= len(lines):
+                    raise DotenvError(f"unterminated quote on line {line_number}")
+                quoted += "\n" + lines[line_index]
+            parsed = _quoted_value(quoted, line_number, variables)
         else:
             comment = next(
                 (
@@ -96,6 +108,7 @@ def parse_dotenv(content: str) -> dict[str, str]:
             )
             parsed = _expand_variables(value[:comment].rstrip(" \t\v\f\r"), variables)
         variables[key] = parsed
+        line_index += 1
     return variables
 
 

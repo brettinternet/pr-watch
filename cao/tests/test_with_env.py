@@ -105,6 +105,10 @@ BRACED=${PLAIN}
         self.assertEqual(parsed["EXPANDED"], "before")
         self.assertEqual(parsed["BRACED"], "before")
 
+    def test_multiline_quoted_instruction_preserves_newline(self) -> None:
+        parsed = with_env.parse_dotenv('PR_WATCH_INSTRUCTIONS="first line\nsecond line"\n')
+        self.assertEqual(parsed["PR_WATCH_INSTRUCTIONS"], "first line\nsecond line")
+
     def test_malformed_dotenv_assignment_is_rejected(self) -> None:
         with self.assertRaisesRegex(with_env.DotenvError, "invalid assignment on line 1"):
             with_env.parse_dotenv("BROKEN\n")
