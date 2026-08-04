@@ -3,6 +3,9 @@ include = ["city.local.toml"]
 [workspace]
 provider = "omp"
 
+[session]
+provider = "acp"
+
 [providers]
 [providers.codex]
 base = "builtin:codex"
@@ -31,6 +34,50 @@ ready_delay_ms = 0
 name = "dog"
 min_active_sessions = 0
 max_active_sessions = 0
+
+[[patches.agent]]
+name = "control-dispatcher"
+session = "tmux"
+
+[[patches.agent]]
+name = "babysitter-claude"
+session = "tmux"
+
+[[patches.agent]]
+name = "babysitter-codex"
+session = "tmux"
+
+[[patches.agent]]
+name = "babysitter-omp"
+session = "tmux"
+
+[[patches.agent]]
+name = "mayor"
+session = "tmux"
+
+[[patches.agent]]
+name = "reviewer-claude"
+session = "tmux"
+
+[[patches.agent]]
+name = "reviewer-codex"
+session = "tmux"
+
+[[patches.agent]]
+name = "claude"
+session = "tmux"
+
+[[patches.agent]]
+name = "codex"
+session = "tmux"
+
+[[patches.agent]]
+name = "omp"
+session = "tmux"
+
+[[patches.agent]]
+name = "dog"
+session = "tmux"
 
 [[orders.overrides]]
 name = "mol-dog-stale-db"
