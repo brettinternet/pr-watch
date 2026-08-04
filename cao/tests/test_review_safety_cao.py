@@ -132,6 +132,10 @@ class ReviewSafetyCaoTests(unittest.TestCase):
             with self.assertRaisesRegex(review_safety.SafetyError, "budget"):
                 review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", now=100, env=environment)
             self.assertEqual(budget.read_text(encoding="utf-8"), "[]")
+            for invalid in ({}, {"last_reserved_at": None}, {"last_reserved_at": float("nan")}, {"last_reserved_at": float("-inf")}):
+                budget.write_text(json.dumps(invalid), encoding="utf-8")
+                with self.assertRaisesRegex(review_safety.SafetyError, "timestamp"):
+                    review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", now=100, env=environment)
 
 
     def test_scope_is_rechecked_at_publication(self) -> None:
