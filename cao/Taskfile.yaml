@@ -2,140 +2,85 @@
 # yaml-language-server: $schema=https://taskfile.dev/schema.json
 version: "3"
 
-env:
-  CAO_HOME_DIR: "{{.TASKFILE_DIR}}/.cao"
-
+# This file is included by the root Taskfile, which cannot accept dotenv here.
+# Every public task crosses the isolated launcher into RuntimeTaskfile.yaml,
+# whose standalone root owns cao/.env parsing through Task's pinned godotenv.
 tasks:
   install:
     desc: Install the pinned CAO CLI when it is not already available
-    cmd: uv tool install cli-agent-orchestrator==2.4.1
-    status:
-      - command -v cao-server
-      - test "$(./scripts/with-env.sh cao --version 2>&1 | sed -nE 's/^[^0-9]*([0-9]+[^[:space:]]*).*$/\1/p')" = "2.4.1"
+    cmd: ./scripts/with-env.sh install {{.CLI_ARGS}}
   init:
-    deps: [install]
     desc: Install CAO profiles and start the local dashboard server
-    cmds:
-      - task: create-env-file
-      - ./scripts/with-env.sh cao install ./agents/pr-watch-reviewer.md
-      - ./scripts/with-env.sh cao install ./agents/pr-watch-babysitter.md
-      - ./scripts/with-env.sh ./scripts/server.sh start
-
+    cmd: ./scripts/with-env.sh init {{.CLI_ARGS}}
   server:start:
     desc: Start the local CAO dashboard server
-    deps: [install]
-    cmd: ./scripts/with-env.sh ./scripts/server.sh start
-
+    cmd: ./scripts/with-env.sh server:start {{.CLI_ARGS}}
   server:stop:
     desc: Stop the local CAO dashboard server
-    deps: [install]
-    cmd: ./scripts/with-env.sh ./scripts/server.sh stop
-
+    cmd: ./scripts/with-env.sh server:stop {{.CLI_ARGS}}
   server:status:
     desc: Show local CAO dashboard server status
-    deps: [install]
-    cmd: ./scripts/with-env.sh ./scripts/server.sh status
-
+    cmd: ./scripts/with-env.sh server:status {{.CLI_ARGS}}
   dashboard:
     desc: Open the local CAO dashboard
-    deps: [server:start]
-    cmd: ./scripts/with-env.sh open "http://localhost:${CAO_SERVER_PORT:-9889}"
-
+    cmd: ./scripts/with-env.sh dashboard {{.CLI_ARGS}}
   review:once:
     desc: Discover and dispatch currently requested reviews
-    deps: [server:start]
-    cmd: ./scripts/with-env.sh ./scripts/watch-review-requests.sh {{.CLI_ARGS}}
-
+    cmd: ./scripts/with-env.sh review:once {{.CLI_ARGS}}
   review:watch:
     desc: Run bounded recurring review discovery (--minutes required)
-    deps: [server:start]
-    cmd: ./scripts/with-env.sh ./scripts/watch-loop.sh review {{.CLI_ARGS}}
-
+    cmd: ./scripts/with-env.sh review:watch {{.CLI_ARGS}}
   review:dispatch:
     desc: Dispatch one PR review
-    deps: [server:start]
-    cmd: ./scripts/with-env.sh ./scripts/dispatch-review.sh {{.CLI_ARGS}}
-
+    cmd: ./scripts/with-env.sh review:dispatch {{.CLI_ARGS}}
   review:pending:
     desc: List pending review approvals
-    deps: [install]
-    cmd: ./scripts/with-env.sh ./scripts/approvals.sh list {{.CLI_ARGS}}
-
+    cmd: ./scripts/with-env.sh review:pending {{.CLI_ARGS}}
   review:show:
     desc: Show a pending review draft
-    deps: [install]
-    cmd: ./scripts/with-env.sh ./scripts/approvals.sh show {{.CLI_ARGS}}
-
+    cmd: ./scripts/with-env.sh review:show {{.CLI_ARGS}}
   review:approve:
     desc: Approve and publish a pending review draft
-    deps: [install]
-    cmd: ./scripts/with-env.sh ./scripts/approvals.sh approve {{.CLI_ARGS}}
-
+    cmd: ./scripts/with-env.sh review:approve {{.CLI_ARGS}}
   review:decline:
     desc: Decline a pending review draft
-    deps: [install]
-    cmd: ./scripts/with-env.sh ./scripts/approvals.sh decline {{.CLI_ARGS}}
-
+    cmd: ./scripts/with-env.sh review:decline {{.CLI_ARGS}}
   babysit:once:
     desc: Discover and dispatch babysitters for owned PRs
-    deps: [server:start]
-    cmd: ./scripts/with-env.sh ./scripts/watch-owned-prs.sh {{.CLI_ARGS}}
-
+    cmd: ./scripts/with-env.sh babysit:once {{.CLI_ARGS}}
   babysit:watch:
     desc: Run bounded recurring owned-PR discovery (--minutes required)
-    deps: [server:start]
-    cmd: ./scripts/with-env.sh ./scripts/watch-loop.sh babysit {{.CLI_ARGS}}
-
+    cmd: ./scripts/with-env.sh babysit:watch {{.CLI_ARGS}}
   babysit:dispatch:
     desc: Dispatch one owned-PR babysitter
-    deps: [server:start]
-    cmd: ./scripts/with-env.sh ./scripts/dispatch-babysit.sh {{.CLI_ARGS}}
-
+    cmd: ./scripts/with-env.sh babysit:dispatch {{.CLI_ARGS}}
   sessions:
     desc: List CAO sessions for this project
-    deps: [install]
-    cmd: ./scripts/with-env.sh cao session list
-
+    cmd: ./scripts/with-env.sh sessions {{.CLI_ARGS}}
   sessions:reap:
     desc: Shut down completed PR Watch sessions
-    deps: [install]
-    cmd: ./scripts/with-env.sh ./scripts/reap-sessions.sh
-
+    cmd: ./scripts/with-env.sh sessions:reap {{.CLI_ARGS}}
   shutdown:
     desc: Shut down all CAO sessions for this project
-    deps: [install]
-    cmd: ./scripts/with-env.sh cao shutdown --all
-
+    cmd: ./scripts/with-env.sh shutdown {{.CLI_ARGS}}
   emergency:stop:
     desc: Activate the emergency latch and shut down all CAO sessions
-    deps: [install]
-    cmds:
-      - mkdir -p .pr-watch/control
-      - printf '{"activated_at":"%s"}\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > .pr-watch/control/emergency-stop.json
-      - ./scripts/with-env.sh cao shutdown --all
-
+    cmd: ./scripts/with-env.sh emergency:stop {{.CLI_ARGS}}
   emergency:clear:
     desc: Clear the emergency latch without restarting anything
-    cmd: test ! -e .pr-watch/control/emergency-stop.json || trash .pr-watch/control/emergency-stop.json
-
+    cmd: ./scripts/with-env.sh emergency:clear {{.CLI_ARGS}}
   state:clear:
     desc: Clear all local CAO PR Watch state
-    cmd: test ! -e .pr-watch || trash .pr-watch
-
+    cmd: ./scripts/with-env.sh state:clear {{.CLI_ARGS}}
   review:state:clear:
     desc: Clear CAO review-request watcher state
-    cmd: test ! -e .pr-watch/review-requests || trash .pr-watch/review-requests
-
+    cmd: ./scripts/with-env.sh review:state:clear {{.CLI_ARGS}}
   babysit:state:clear:
     desc: Clear CAO owned-PR babysitter state
-    cmd: test ! -e .pr-watch/owned-prs || trash .pr-watch/owned-prs
-
+    cmd: ./scripts/with-env.sh babysit:state:clear {{.CLI_ARGS}}
   test:
     desc: Run CAO Python unit tests
-    cmd: ./scripts/with-env.sh mise exec uv -- uv run --no-config --no-env-file --no-python-downloads --python "$(mise which python)" python -B -m unittest discover -s tests -t . -p 'test_*.py' -v
-
+    cmd: ./scripts/with-env.sh test {{.CLI_ARGS}}
   create-env-file:
     desc: Create the local CAO environment file
-    cmd: cp example.env .env
-    status:
-      - test -f .env
+    cmd: ./scripts/with-env.sh create-env-file {{.CLI_ARGS}}
