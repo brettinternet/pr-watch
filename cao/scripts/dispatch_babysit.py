@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Dispatch one owned-PR babysitter through CAO."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from string import Template
+from typing import Any
+
+from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name
+from dispatch_review import append_jsonl, emit_event, fail, json_compact
+from instruction_policy import DEFAULT_VOICE_INSTRUCTIONS_FILE, compose_instructions
+from review_safety import SafetyError, canonicalize_pr_url
+
+
+DEFAULT_INSTRUCTIONS = "Keep CI green and address valid review feedback with minimal, tested fixes."
+BABYSIT_MESSAGE_TEMPLATE = Template(
+    """Babysit one GitHub pull request until its checks and review feedback are clear.
+
+PR URL: $pr_url
+Head OID: $head_oid
+Reviewer: $reviewer
+Notification hook: $notification_hook
+State directory: $state_dir
+
+Instructions:
+$instructions
+
+Use the provided workdir for the checkout. Notify lifecycle events only with:
+$notify_script --event babysit-ready|babysit-blocked --pr "$pr_url" --head-oid "$head_oid_arg" --state-dir "$state_dir"
+Never merge, force-push, dismiss reviews, or write outside the source branch.
+"""
+)
+USAGE = """Usage: scripts/dispatch-babysit.sh --pr URL [options]
+
+Dispatch one fixed `pr-watch-babysitter` profile through CAO.
+
+Options:
+  --pr URL                 Pull-request URL (required)
+  --reviewer USER          Reviewer to request and await; omit to skip that phase
+  --instructions TEXT      Additional babysitting instructions
+  --instructions-file PATH Read additional instructions from a file
+  --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
+  --hook PATH              Executable notification hook
+  --provider NAME          claude, codex, or mock (default: codex)
+  --state-dir PATH         Local state (default: cao/.pr-watch/owned-prs)
+  --head-oid OID           Initial PR head for durable dispatch evidence
+  -h, --help               Show this help
+
+CAO has no `omp` provider; use claude, codex, or mock.
+"""
+
+
+def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
+    values = {
+        "pr_url": os.environ.get("PR_WATCH_PR_URL", ""),
+        "reviewer": os.environ.get("PR_WATCH_BABYSIT_REVIEWER", ""),
+        "instructions": os.environ.get("PR_WATCH_BABYSIT_INSTRUCTIONS", ""),
+        "instructions_file": os.environ.get("PR_WATCH_BABYSIT_INSTRUCTIONS_FILE", ""),
+        "voice_instructions_file": os.environ.get("PR_WATCH_VOICE_INSTRUCTIONS_FILE")
+        or str(DEFAULT_VOICE_INSTRUCTIONS_FILE),
+        "hook": os.environ.get("PR_WATCH_HOOK", ""),
+        "provider": os.environ.get("PR_WATCH_PROVIDER") or "codex",
+        "state_dir": os.environ.get("PR_WATCH_BABYSIT_STATE_DIR") or str(default_state_dir("owned-prs")),
+        "head_oid": os.environ.get("PR_WATCH_HEAD_OID", ""),
+    }
+    options = {
+        "--pr": "pr_url",
+        "--reviewer": "reviewer",
+        "--instructions": "instructions",
+        "--instructions-file": "instructions_file",
+        "--voice-instructions-file": "voice_instructions_file",
+        "--hook": "hook",
+        "--provider": "provider",
+        "--state-dir": "state_dir",
+        "--head-oid": "head_oid",
+    }
+    index = 0
+    while index < len(argv):
+        option = argv[index]
+        if option in ("-h", "--help"):
+            print(USAGE, end="")
+            return None, 0
+        key = options.get(option)
+        if key is None:
+            print(f"Unknown option: {option}", file=sys.stderr)
+            print(USAGE, end="", file=sys.stderr)
+            return None, 2
+        if index + 1 >= len(argv):
+            print(f"missing value for {option}", file=sys.stderr)
+            return None, 2
+        values[key] = argv[index + 1]
+        if key == "instructions":
+            values["instructions_file"] = ""
+        elif key == "instructions_file":
+            values["instructions"] = ""
+        index += 2
+    try:
+        map_provider(values["provider"])
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return None, 2
+    return values, 0
+
+
+def record_failure(state_dir: Path, record: dict[str, Any], error: str) -> None:
+    record["event"] = "failed"
+    record["error"] = error
+    append_jsonl(state_dir / "events.jsonl", record)
+    emit_event("babysit.failed", str(record["pr_url"]), json_compact(record))
+
+
+def main(argv: list[str]) -> int:
+    values, code = parse_args(argv)
+    if values is None:
+        return code
+    if not values["pr_url"]:
+        return fail("A pull-request URL is required (--pr or PR_WATCH_PR_URL).")
+    if values["instructions"] and values["instructions_file"]:
+        return fail("--instructions and --instructions-file cannot be used together.")
+    if values["instructions_file"]:
+        path = Path(values["instructions_file"])
+        if not path.is_file() or not os.access(path, os.R_OK):
+            return fail(f"Instructions file is not readable: {path}")
+        values["instructions"] = path.read_text(encoding="utf-8").rstrip("\n")
+    elif not values["instructions"]:
+        values["instructions"] = DEFAULT_INSTRUCTIONS
+    try:
+        values["instructions"] = compose_instructions(values["instructions"], values["voice_instructions_file"])
+    except (OSError, UnicodeError):
+        return fail(f"Voice instructions file is not readable: {values['voice_instructions_file']}")
+
+    reviewer = str(values["reviewer"]).strip()
+    if reviewer.startswith("@"):
+        reviewer = reviewer[1:]
+    if values["reviewer"] and not reviewer:
+        return fail("--reviewer must name a GitHub user.")
+    values["reviewer"] = reviewer
+    hook = str(values["hook"])
+    if hook and not os.access(hook, os.X_OK):
+        return fail(f"Notification hook is not executable: {hook}")
+    if hook and not os.path.isabs(hook):
+        hook = os.path.abspath(hook)
+
+    try:
+        pr_url = canonicalize_pr_url(str(values["pr_url"]))
+    except SafetyError as error:
+        return fail(str(error))
+    state_dir = Path(str(values["state_dir"])).expanduser().resolve()
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        print(error, file=sys.stderr)
+        return 1
+    provider = str(values["provider"])
+    cao_provider = map_provider(provider)
+    head_oid = str(values["head_oid"])
+    policy = "\0".join((reviewer, str(values["instructions"]), provider, hook))
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    record: dict[str, Any] = {
+        "timestamp": timestamp,
+        "watcher_type": "owned-prs",
+        "pr_url": pr_url,
+        "head_oid": head_oid,
+        "policy_hash": hashlib.sha256(policy.encode()).hexdigest(),
+        "reviewer": reviewer,
+        "state_dir": str(state_dir),
+        "notification_hook": hook,
+    }
+    workdir = cao_root() / ".work" / f"{pr_url.split('/')[3]}-{pr_url.split('/')[4]}-{pr_url.rsplit('/', 1)[1]}"
+    workdir.mkdir(parents=True, exist_ok=True)
+    message = BABYSIT_MESSAGE_TEMPLATE.substitute(
+        pr_url=pr_url,
+        head_oid=head_oid or "unknown",
+        head_oid_arg=head_oid,
+        reviewer=reviewer or "none",
+        notification_hook=hook or "none",
+        state_dir=str(state_dir),
+        instructions=str(values["instructions"]),
+        notify_script=str(cao_root() / "scripts" / "notify.sh"),
+    )
+    launch_command = [
+        "launch",
+        "--agents",
+        "pr-watch-babysitter",
+        "--provider",
+        cao_provider,
+        "--headless",
+        "--async",
+        "--working-directory",
+        str(workdir),
+        message,
+    ]
+    try:
+        launched = cao_command(launch_command, capture_output=True, text=True, check=False)
+    except OSError as error:
+        launched = subprocess.CompletedProcess(launch_command, 127, "", str(error))
+    session_name = parse_session_name(launched.stdout or "")
+    if launched.returncode or not session_name:
+        error = (launched.stderr or "").strip() or "CAO launch did not return a session name"
+        record_failure(state_dir, record, error)
+        print(f"CAO dispatch failed for {pr_url}: {error}", file=sys.stderr)
+        return 1
+
+    record.update(
+        {
+            "event": "dispatched",
+            "session_name": session_name,
+            "dashboard_url": f"http://localhost:{os.environ.get('CAO_SERVER_PORT', '9889')}",
+        }
+    )
+    append_jsonl(state_dir / "dispatches.jsonl", record)
+    append_jsonl(state_dir / "events.jsonl", record)
+    emit_event("babysit.dispatched", pr_url, json_compact(record))
+    notify = str(cao_root() / "scripts" / "notify.sh")
+    notify_env = os.environ.copy()
+    notify_env["PR_WATCH_HOOK"] = hook
+    try:
+        notification = subprocess.run(
+            [notify, "--event", "dispatched", "--pr", pr_url, "--head-oid", head_oid, "--state-dir", str(state_dir)],
+            env=notify_env,
+            check=False,
+        )
+        notification_ok = notification.returncode == 0
+    except OSError:
+        notification_ok = False
+    if not notification_ok:
+        print("Notification hook failed after dispatch; dispatch evidence was recorded.", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
