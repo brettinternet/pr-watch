@@ -11,7 +11,7 @@ tasks:
     cmd: uv tool install cli-agent-orchestrator==2.4.1
     status:
       - command -v cao-server
-      - test "$(./scripts/with-env.sh cao --version 2>&1 | sed -nE 's/^[^0-9]*([0-9]+[.][0-9]+[.][0-9]+).*$/\1/p')" = "2.4.1"
+      - test "$(./scripts/with-env.sh cao --version 2>&1 | sed -nE 's/^[^0-9]*([0-9]+[^[:space:]]*).*$/\1/p')" = "2.4.1"
   init:
     deps: [install]
     desc: Install CAO profiles and start the local dashboard server
