@@ -27,6 +27,17 @@ REVIEW = {
 
 
 class ApprovalsCaoTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._cao_fixture = tempfile.TemporaryDirectory()
+        self.cao_fixture_root = Path(self._cao_fixture.name)
+        self.cao_dotenv = self.cao_fixture_root / ".env"
+        self.cao_dotenv.write_text("PR_WATCH_REPOSITORY=acme/widgets\n", encoding="utf-8")
+        self._cao_root_patch = mock.patch.object(review_safety, "cao_root", return_value=self.cao_fixture_root)
+        self._cao_root_patch.start()
+
+    def tearDown(self) -> None:
+        self._cao_root_patch.stop()
+        self._cao_fixture.cleanup()
     def env(self, control: str, state: str, **values: str) -> dict[str, str]:
         return {"PR_WATCH_CONTROL_DIR": control, "PR_WATCH_STATE_DIR": state, "PR_WATCH_REPOSITORY": "acme/widgets", **values}
 
@@ -59,6 +70,8 @@ class ApprovalsCaoTests(unittest.TestCase):
 
     def test_list_empty_store_is_successful(self) -> None:
         with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            self.assertTrue(self.cao_dotenv.is_file())
+            self.assertEqual(self.cao_dotenv.read_text(encoding="utf-8"), "PR_WATCH_REPOSITORY=acme/widgets\n")
             with mock.patch.dict(os.environ, self.env(control, state), clear=True):
                 with mock.patch("sys.stdout") as output:
                     self.assertEqual(approvals.main(["list"]), 0)

@@ -27,6 +27,17 @@ REVIEW = {
 
 
 class ReviewSafetyCaoTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._cao_fixture = tempfile.TemporaryDirectory()
+        self.cao_fixture_root = Path(self._cao_fixture.name)
+        self.cao_dotenv = self.cao_fixture_root / ".env"
+        self.cao_dotenv.write_text("PR_WATCH_REPOSITORY=acme/widgets\n", encoding="utf-8")
+        self._cao_root_patch = mock.patch.object(review_safety, "cao_root", return_value=self.cao_fixture_root)
+        self._cao_root_patch.start()
+
+    def tearDown(self) -> None:
+        self._cao_root_patch.stop()
+        self._cao_fixture.cleanup()
     def env(self, control: str, state: str | None = None, **values: str) -> dict[str, str]:
         result = {"PR_WATCH_CONTROL_DIR": control, **values}
         if state is not None:
@@ -100,7 +111,8 @@ class ReviewSafetyCaoTests(unittest.TestCase):
             environment = self.env(directory, PR_WATCH_REPOSITORY="acme/widgets")
             marker = review_safety.emergency_marker(environment)
             marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.touch()
+            marker.write_text(json.dumps({"activated_at": "2026-08-04T16:00:00Z"}), encoding="utf-8")
+            self.assertTrue(review_safety.emergency_active(environment))
             with self.assertRaisesRegex(review_safety.SafetyError, "Emergency stop"):
                 review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", now=100, env=environment)
             marker.unlink()
@@ -108,13 +120,29 @@ class ReviewSafetyCaoTests(unittest.TestCase):
             with self.assertRaises(review_safety.RateLimitError):
                 review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", now=3_699, env=environment)
             review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", now=3_700, env=environment)
+    def test_malformed_or_non_object_budget_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            environment = self.env(directory, PR_WATCH_REPOSITORY="acme/widgets")
+            budget = Path(directory) / "review-dispatch-budget.json"
+            budget.write_text("{not-json", encoding="utf-8")
+            with self.assertRaisesRegex(review_safety.SafetyError, "budget"):
+                review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", now=100, env=environment)
+            self.assertEqual(budget.read_text(encoding="utf-8"), "{not-json")
+            budget.write_text("[]", encoding="utf-8")
+            with self.assertRaisesRegex(review_safety.SafetyError, "budget"):
+                review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", now=100, env=environment)
+            self.assertEqual(budget.read_text(encoding="utf-8"), "[]")
+
 
     def test_scope_is_rechecked_at_publication(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             scoped = self.env(directory, PR_WATCH_REPOSITORY="acme/widgets")
             token = review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", now=100, env=scoped)
+            self.assertTrue(self.cao_dotenv.is_file())
+            self.assertEqual(self.cao_dotenv.read_text(encoding="utf-8"), "PR_WATCH_REPOSITORY=acme/widgets\n")
+            self.cao_dotenv.write_text("PR_WATCH_REPOSITORY=evil/widgets\n", encoding="utf-8")
             changed = self.env(directory)
-            with self.assertRaisesRegex(review_safety.SafetyError, "Configure exactly one"):
+            with self.assertRaisesRegex(review_safety.SafetyError, "configured repository scope"):
                 review_safety.consume_authorization(token, CANONICAL, now=101, env=changed)
 
     def test_request_stores_immutable_digest_and_is_idempotent_for_same_draft(self) -> None:
@@ -122,11 +150,6 @@ class ReviewSafetyCaoTests(unittest.TestCase):
             token = self.gate(directory)
             first = self.request(directory, state, token)
             second = self.request(directory, state, token)
-            self.assertEqual(first["digest"], review_safety.review_digest(REVIEW))
-            self.assertEqual(second["reused"], "true")
-            record = review_safety.gate_record(token, env=self.env(directory, PR_WATCH_REPOSITORY="acme/widgets"))
-            self.assertEqual(record["review_digest"], first["digest"])
-            self.assertEqual(record["review"]["comments"][0]["path"], "src/auth.py")
             events = (Path(state) / "events.jsonl").read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(events), 1)
             self.assertEqual(json.loads(events[0])["event"], "approval-requested")

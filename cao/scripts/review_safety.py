@@ -61,7 +61,7 @@ def emergency_active(env: Mapping[str, str] | None = None) -> bool:
             value = json.loads(marker.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return True
-        if not isinstance(value, dict) or value.get("stopped") is True:
+        if not isinstance(value, dict) or value.get("stopped") is True or "activated_at" in value:
             return True
     # Accept simple touch-file latches as well for emergency response tooling.
     return any((directory / name).exists() for name in ("emergency-stop", "emergency"))
@@ -226,9 +226,17 @@ def reserve_dispatch_and_issue_authorization(
         budget_path = directory / "review-dispatch-budget.json"
         try:
             budget = json.loads(budget_path.read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
+        except FileNotFoundError:
             budget = {}
-        previous = budget.get("last_reserved_at") if isinstance(budget, dict) else None
+        except json.JSONDecodeError as exc:
+            raise SafetyError("Review dispatch budget is malformed") from exc
+        except OSError as exc:
+            raise SafetyError("Review dispatch budget could not be read") from exc
+        if not isinstance(budget, dict):
+            raise SafetyError("Review dispatch budget must be an object")
+        previous = budget.get("last_reserved_at")
+        if previous is not None and (isinstance(previous, bool) or not isinstance(previous, (int, float))):
+            raise SafetyError("Review dispatch budget has an invalid timestamp")
         if isinstance(previous, (int, float)):
             elapsed = current - float(previous)
             if elapsed < RATE_LIMIT_SECONDS:
