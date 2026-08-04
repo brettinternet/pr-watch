@@ -41,7 +41,7 @@ Options:
   --instructions-file PATH Read additional review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH              Executable notification hook (PR_WATCH_HOOK)
-  --provider NAME          claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
+  --provider NAME          claude, codex, or opencode (PR_WATCH_PROVIDER; default: codex)
   --target AGENT           Override the selected provider's reviewer agent (PR_WATCH_TARGET)
   --post-mode MODE         auto or mail (PR_WATCH_REVIEW_POST_MODE; default: auto)
   --state-dir PATH         Local event state (default: .pr-watch/review-requests)
@@ -280,8 +280,8 @@ def main(argv: list[str]) -> int:
     except SafetyError as exc:
         return fail(str(exc), SAFETY_EXIT_CODE)
     provider = values["provider"]
-    if provider not in {"claude", "codex", "omp"}:
-        return fail(f"Unsupported provider: {provider} (expected claude, codex, or omp).")
+    if provider not in {"claude", "codex", "opencode"}:
+        return fail(f"Unsupported provider: {provider} (expected claude, codex, or opencode).")
     target = values["target"] or f"reviewer-{provider}"
     post_mode = values["post_mode"]
     if post_mode not in {"auto", "mail"}:

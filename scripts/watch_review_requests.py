@@ -50,7 +50,7 @@ Options:
   --instructions-file PATH  Read additional review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH               Executable notification hook (PR_WATCH_HOOK)
-  --provider NAME           claude, codex, or omp (PR_WATCH_PROVIDER; default: codex)
+  --provider NAME           claude, codex, or opencode (PR_WATCH_PROVIDER; default: codex)
   --target AGENT            Override the selected provider's reviewer agent (PR_WATCH_TARGET)
   --post-mode MODE          auto or mail (PR_WATCH_REVIEW_POST_MODE; default: auto)
   --state-dir PATH          Local dispatch state (PR_WATCH_STATE_DIR; default: .pr-watch/review-requests)
@@ -220,8 +220,8 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         print("Specify exactly one scope: --repo, --org, or --user (or use --all-repositories explicitly).", file=sys.stderr)
         raise SystemExit(2)
     provider = str(config["provider"])
-    if provider not in {"claude", "codex", "omp"}:
-        print(f"Unsupported provider: {provider} (expected claude, codex, or omp).", file=sys.stderr)
+    if provider not in {"claude", "codex", "opencode"}:
+        print(f"Unsupported provider: {provider} (expected claude, codex, or opencode).", file=sys.stderr)
         raise SystemExit(2)
     if not config["target"]:
         config["target"] = f"reviewer-{provider}"
