@@ -43,6 +43,7 @@ class WithEnvTests(unittest.TestCase):
             with_env.runtime_command("review:once", ["--repo", "owner/repository", "--", "--literal"]),
             [
                 "task",
+                "--exit-code",
                 "--taskfile",
                 str(RUNTIME_TASKFILE),
                 "review:once",

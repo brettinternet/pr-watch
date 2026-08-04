@@ -22,7 +22,7 @@ def sanitized_environment(source: Mapping[str, str]) -> dict[str, str]:
 
 
 def runtime_command(task_name: str, cli_args: list[str]) -> list[str]:
-    return ["task", "--taskfile", str(RUNTIME_TASKFILE), task_name, "--", *cli_args]
+    return ["task", "--exit-code", "--taskfile", str(RUNTIME_TASKFILE), task_name, "--", *cli_args]
 
 
 def main(argv: list[str]) -> NoReturn:
