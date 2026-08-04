@@ -3,6 +3,9 @@ include = ["city.local.toml"]
 [workspace]
 provider = "omp"
 
+[session]
+provider = "hybrid"
+
 [providers]
 [providers.codex]
 base = "builtin:codex"
