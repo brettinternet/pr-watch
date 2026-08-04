@@ -329,6 +329,8 @@ test "$(grep -Fc -- 'beads health --quiet' "$tmp/preflight-gc.log")" -eq 3
 test "$(cat "$tmp/preflight-dolt/user.name")" = 'Test User'
 test "$(cat "$tmp/preflight-dolt/user.email")" = 'test@example.com'
 test ! -e "$tmp/preflight-brew.log"
+PATH="$tmp/bin:$PATH" GC_LOG="$tmp/workflow-delete-gc.log" task --dir "$tmp/preflight" run:delete -- workflow-test
+grep -Fxq -- 'convoy delete workflow-test --force --delete' "$tmp/workflow-delete-gc.log"
 
 # A partial city must resume with gc start instead of retrying gc init.
 mkdir -p "$tmp/partial-city/.gc" "$tmp/partial-city/scripts"

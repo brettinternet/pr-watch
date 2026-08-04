@@ -103,6 +103,10 @@ tasks:
     desc: Run a notification hook (task notify -- --event EVENT --pr URL --hook PATH)
     cmd: ./scripts/notify.sh {{.CLI_ARGS}}
 
+  run:delete:
+    desc: Permanently delete a workflow root and all generated beads (task run:delete -- ROOT_BEAD)
+    cmd: gc convoy delete {{.CLI_ARGS}} --force --delete
+
   state:clear:
     desc: Clear all local PR Watch state
     cmds:
