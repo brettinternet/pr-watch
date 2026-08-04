@@ -5,7 +5,6 @@ This repository holds two independent implementations of the same GitHub PR-watc
 ## Development
 
 - This is unreleased to do not preserve backward compatibility.
-- Create git worktrees under `.worktrees/`; do not place them elsewhere.
 - Commit completed, coherent changes as you go. Keep unrelated work out of each commit.
 - Run `task check` and `task test` before declaring a change complete.
 - Use `task gascity:review:once -- --help` and `task gascity:babysit:once -- --help` to inspect Gas City watcher inputs; CAO equivalents are `task cao:*`. Never put GitHub or Pushover secrets in tracked files.
