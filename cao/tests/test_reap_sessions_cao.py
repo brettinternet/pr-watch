@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import reap_sessions  # noqa: E402
+import session_failures  # noqa: E402
 
 
 REVIEWER = "pr-watch-reviewer"
@@ -31,8 +32,11 @@ class ReapSessionsTests(unittest.TestCase):
         control = Path(self._temporary.name) / "control"
         control.mkdir(parents=True)
         patcher = mock.patch.object(reap_sessions, "control_dir", lambda: control)
+        failure_patcher = mock.patch.object(session_failures, "control_dir", lambda: control)
         patcher.start()
+        failure_patcher.start()
         self.addCleanup(patcher.stop)
+        self.addCleanup(failure_patcher.stop)
         self.addCleanup(self._temporary.cleanup)
         self.control = control
         self.deleted: list[str] = []
@@ -77,6 +81,31 @@ class ReapSessionsTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(self.deleted), 2)
         self.assertIn("reaping", output)
+    def test_provider_failure_overrides_idle_and_reaps_immediately(self) -> None:
+        failure_dir = self.control / "session-failures"
+        failure_dir.mkdir()
+        failure = failure_dir / "cccccccc.json"
+        failure.write_text(
+            json.dumps(
+                {
+                    "terminal_id": "cccccccc",
+                    "observed_at": "2026-08-05T12:00:00Z",
+                    "kind": "api",
+                    "detail": "Provider request failed (HTTP 401)",
+                }
+            ),
+            encoding="utf-8",
+        )
+        code, output = self.run_reaper([terminal("cccccccc", "idle")])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.deleted), 1)
+        self.assertIn("Provider request failed (HTTP 401)", output)
+        self.assertFalse(failure.exists())
+
+    def test_idle_terminal_with_changing_output_is_never_reaped(self) -> None:
+        code, _ = self.run_reaper([terminal("abababab", "idle")], digests={"abababab": "moving"})
+        self.assertEqual(code, 0)
+        self.assertEqual(self.deleted, [])
 
     def test_waiting_user_answer_is_reported_never_reaped(self) -> None:
         """A blocked agent is the one state a reaper must not kill."""

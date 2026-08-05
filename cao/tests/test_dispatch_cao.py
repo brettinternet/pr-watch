@@ -93,7 +93,7 @@ class DispatchCaoTests(unittest.TestCase):
 
             command = launch.call_args.args[0]
             self.assertEqual(
-                command[:10],
+                command[:11],
                 [
                     "launch",
                     "--agents",
@@ -103,10 +103,12 @@ class DispatchCaoTests(unittest.TestCase):
                     "--headless",
                     "--async",
                     "--auto-approve",
+                    "--env",
+                    f"PR_WATCH_SESSION_FAILURE_DIR={dispatch_review.failure_dir()}",
                     "--working-directory",
-                    str(fixture_root / ".work" / "acme-widgets-7"),
                 ],
             )
+            self.assertEqual(command[11], str(fixture_root / ".work" / "acme-widgets-7"))
             message = command[-1]
             self.assertIn("PR URL: https://github.com/acme/widgets/pull/7", message)
             self.assertIn("Head OID: head-seven", message)
@@ -223,8 +225,23 @@ class DispatchCaoTests(unittest.TestCase):
                     0,
                 )
             command = launch.call_args.args[0]
-            self.assertEqual(command[0:9], ["launch", "--agents", "pr-watch-babysitter", "--provider", "claude_code", "--headless", "--async", "--auto-approve", "--working-directory"])
-            self.assertEqual(command[9], str(fixture_root / ".work" / "acme-widgets-7"))
+            self.assertEqual(
+                command[0:11],
+                [
+                    "launch",
+                    "--agents",
+                    "pr-watch-babysitter",
+                    "--provider",
+                    "claude_code",
+                    "--headless",
+                    "--async",
+                    "--auto-approve",
+                    "--env",
+                    f"PR_WATCH_SESSION_FAILURE_DIR={dispatch_babysit.failure_dir()}",
+                    "--working-directory",
+                ],
+            )
+            self.assertEqual(command[11], str(fixture_root / ".work" / "acme-widgets-7"))
             self.assertIn("Reviewer: octocat", command[-1])
             self.assertIn("babysit instructions", command[-1])
             self.assertIn(str(fixture_root / "scripts" / "notify.sh"), command[-1])

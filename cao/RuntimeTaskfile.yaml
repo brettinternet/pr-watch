@@ -22,11 +22,12 @@ tasks:
       - task: create-env-file
       - cao install ./agents/pr-watch-reviewer.md
       - cao install ./agents/pr-watch-babysitter.md
+      - ./scripts/install_opencode_session_failure_plugin.py
       - ./scripts/server.sh start
   server:start:
     desc: Start the local CAO dashboard server
     deps: [install]
-    cmd: ./scripts/server.sh start
+    cmd: ./scripts/install_opencode_session_failure_plugin.py && ./scripts/server.sh start
   server:stop:
     desc: Stop the local CAO dashboard server
     deps: [install]
@@ -86,9 +87,9 @@ tasks:
     deps: [server:start]
     cmd: ./scripts/dispatch-babysit.sh {{.CLI_ARGS}}
   sessions:
-    desc: List CAO sessions for this project
+    desc: Show PR Watch sessions with provider failures overlaid
     deps: [install]
-    cmd: cao session list
+    cmd: ./scripts/session_status.py
   sessions:reap:
     desc: Shut down completed PR Watch sessions
     deps: [install]
