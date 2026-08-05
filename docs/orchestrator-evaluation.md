@@ -6,6 +6,10 @@ broader goal: orchestrating long-lived local agent work on local compute.
 
 Evidence is cited as `path:line`. Claims not directly observed are marked `[INFERENCE]`.
 
+For the portable, project-agnostic version of the CAO lessons here — including backlog
+polling, scheduling, and a Temporal integration sketch — see
+[`cao-orchestration-patterns.md`](cao-orchestration-patterns.md).
+
 ## Evaluation context
 
 This is not a product. The repository is a testbed for judging orchestrators so they
