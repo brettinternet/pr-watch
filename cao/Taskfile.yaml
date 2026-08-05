@@ -75,6 +75,9 @@ tasks:
   emergency:clear:
     desc: Clear the emergency latch without restarting anything
     cmd: ./scripts/with-env.sh emergency:clear {{.CLI_ARGS}}
+  review:budget:clear:
+    desc: Clear CAO review dispatch rate-limit budget
+    cmd: ./scripts/with-env.sh review:budget:clear {{.CLI_ARGS}}
   state:clear:
     desc: Clear all local CAO PR Watch state
     cmd: ./scripts/with-env.sh state:clear {{.CLI_ARGS}}

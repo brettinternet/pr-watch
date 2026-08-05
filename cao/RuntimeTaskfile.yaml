@@ -108,6 +108,9 @@ tasks:
   emergency:clear:
     desc: Clear the emergency latch without restarting anything
     cmd: test ! -e .pr-watch/control/emergency-stop.json || trash .pr-watch/control/emergency-stop.json
+  review:budget:clear:
+    desc: Clear CAO review dispatch rate-limit budget
+    cmd: test ! -e .pr-watch/control/review-dispatch-budget.json || trash .pr-watch/control/review-dispatch-budget.json
   state:clear:
     desc: Clear all local CAO PR Watch state
     cmd: test ! -e .pr-watch || trash .pr-watch

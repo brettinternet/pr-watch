@@ -133,6 +133,9 @@ task cao:server:stop
 task cao:emergency:stop
 task cao:emergency:clear
 
+# Clear the review dispatch rate-limit timestamp without clearing other state.
+task cao:review:budget:clear
+
 # Remove CAO-local watcher state only; profiles and root Gas City state remain.
 task cao:review:state:clear
 task cao:babysit:state:clear
