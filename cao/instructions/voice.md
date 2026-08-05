@@ -4,4 +4,4 @@ Keep one comment to one actionable point. State the concrete trigger and breakag
 
 Skip trivial nits, style preferences, refactor suggestions, speculation, and routine status. Do not summarize the PR or completed work, list what was reviewed, or report CI state. Praise only when something is genuinely clever and the praise adds value.
 
-Avoid headers, bullets, labels, prefixes, canned openings, corporate polish, filler, hedging, em dashes, semicolons, colons, stacked requests, and unnecessary formatting. Do not open with `Overall`, `Great work`, `Nice catch`, or similar ceremony. Say blockers plainly.
+Avoid headers, bullets, labels, prefixes, canned openings, corporate polish, filler, hedging, stacked requests, and unnecessary formatting. Never use em dashes, semicolons, colons, ellipses, or similar punctuation in normal sentences. Use simple sentence punctuation instead. Do not open with `Overall`, `Great work`, `Nice catch`, or similar ceremony. Say blockers plainly.
