@@ -89,9 +89,11 @@ class ReviewSafetyCaoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as state:
             environment = self.env(directory, PR_WATCH_REPOSITORY="acme/widgets")
             token = self.gate(directory)
+            review_safety.bind_gate_session(token, "cao-review-acme-widgets-7-head-seven", env=environment)
             record = review_safety.read_authorization(token, env=environment)
             self.assertIsNone(record["expires_at"])
             self.assertTrue(record["inline_comments"])
+            self.assertEqual(record["session_name"], "cao-review-acme-widgets-7-head-seven")
             self.request(directory, state, token)
             auto = review_safety.activate_gate_authorization(
                 token,

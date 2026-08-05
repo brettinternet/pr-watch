@@ -83,7 +83,28 @@ class ReapSessionsTests(unittest.TestCase):
         self.assertEqual(len(self.deleted), 2)
         self.assertIn("reaping", output)
 
-    def test_pending_approval_session_is_preserved_before_orphan_reaping(self) -> None:
+    def test_live_pending_approval_session_is_preserved(self) -> None:
+        (self.control / "review-authorizations.json").write_text(
+            json.dumps(
+                {
+                    "token": {
+                        "consumed": False,
+                        "post_mode": "approval",
+                        "review_digest": "digest",
+                        "session_name": "cao-session",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        code, output = self.run_reaper(
+            [terminal("aaaaaaaa", "completed")], tmux={"cao-session"}
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.deleted, [])
+        self.assertIn("pending approval", output)
+
+    def test_orphaned_pending_approval_session_is_reaped(self) -> None:
         (self.control / "review-authorizations.json").write_text(
             json.dumps(
                 {
@@ -101,8 +122,8 @@ class ReapSessionsTests(unittest.TestCase):
             [terminal("aaaaaaaa", "completed")], tmux={"other-session"}
         )
         self.assertEqual(code, 0)
-        self.assertEqual(self.deleted, [])
-        self.assertIn("pending approval", output)
+        self.assertEqual(len(self.deleted), 1)
+        self.assertIn("orphaned", output)
 
     def test_error_session_with_pending_approval_is_reaped(self) -> None:
         (self.control / "review-authorizations.json").write_text(

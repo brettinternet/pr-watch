@@ -64,11 +64,11 @@ class DispatchCaoTests(unittest.TestCase):
                 dispatch_review,
                 "reserve_dispatch_and_issue_authorization",
                 return_value="authorization-token",
-            ) as authorize, mock.patch.object(
+            ) as authorize, mock.patch.object(dispatch_review, "bind_gate_session") as bind, mock.patch.object(
                 dispatch_review,
                 "cao_command",
                 return_value=subprocess.CompletedProcess(
-                    ["cao"], 0, "Session created: review-session\n", ""
+                    ["cao"], 0, "Session created: cao-review-session\n", ""
                 ),
             ) as launch, mock.patch.object(dispatch_review.subprocess, "run") as notify:
                 self.assertEqual(
@@ -118,8 +118,6 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertIn("Head OID: head-seven", message)
             self.assertIn("Authorization token: authorization-token", message)
             self.assertIn("Post mode: approval", message)
-            self.assertIn("Session name: review-acme-widgets-7-head-seven", message)
-            self.assertIn('task cao:review:send -- "review-acme-widgets-7-head-seven"', message)
             self.assertIn("review instructions", message)
             self.assertIn(str(fixture_root / "scripts" / "publish-review.sh"), message)
             self.assertIn(str(fixture_root / "scripts" / "request-review-approval.sh"), message)
@@ -128,15 +126,16 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertTrue((fixture_root / ".work" / "acme-widgets-7").is_dir())
 
             record = json.loads((Path(state) / "dispatches.jsonl").read_text(encoding="utf-8"))
-            self.assertEqual(record["session_name"], "review-session")
+            self.assertEqual(record["session_name"], "cao-review-session")
             self.assertEqual(record["dashboard_url"], "http://localhost:9988")
             self.assertEqual(record["direct_reviewer"], "brett")
             self.assertEqual(record["state_dir"], str(Path(state).resolve()))
             self.assertEqual(record["authorization_digest"], hashlib.sha256(b"authorization-token").hexdigest())
             indexed = json.loads((fixture_root / "control" / "session-dispatches.jsonl").read_text(encoding="utf-8"))
-            self.assertEqual(indexed["session_name"], "review-session")
+            self.assertEqual(indexed["session_name"], "cao-review-session")
             self.assertTrue(authorize.call_args.kwargs["inline_comments"])
-            self.assertEqual(authorize.call_args.kwargs["session_name"], "review-acme-widgets-7-head-seven")
+            bind.assert_called_once()
+            self.assertEqual(bind.call_args.args[:2], ("authorization-token", "cao-review-session"))
             notify.assert_called_once()
 
     def test_review_launch_failure_records_stderr_and_does_not_mark_dispatch(self) -> None:
@@ -173,7 +172,7 @@ class DispatchCaoTests(unittest.TestCase):
                 dispatch_review, "cao_root", return_value=fixture_root
             ), mock.patch.object(dispatch_review, "compose_instructions", return_value="instructions"), mock.patch.object(
                 dispatch_review, "reserve_dispatch_and_issue_authorization", return_value="authorization-token"
-            ), mock.patch.object(
+            ), mock.patch.object(dispatch_review, "bind_gate_session"), mock.patch.object(
                 dispatch_review,
                 "cao_command",
                 return_value=subprocess.CompletedProcess(["cao"], 0, "Session created: review-session\n", ""),
@@ -435,7 +434,7 @@ class DispatchCaoTests(unittest.TestCase):
                 dispatch_review, "cao_root", return_value=fixture_root
             ), mock.patch.object(
                 dispatch_review, "reserve_dispatch_and_issue_authorization", return_value="authorization-token"
-            ), mock.patch.object(
+            ), mock.patch.object(dispatch_review, "bind_gate_session"), mock.patch.object(
                 dispatch_review, "cao_command", return_value=subprocess.CompletedProcess([], 0, "Session created: review-session\n", "")
             ), mock.patch.object(dispatch_review.subprocess, "run"):
                 self.assertEqual(

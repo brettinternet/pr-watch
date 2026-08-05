@@ -355,6 +355,29 @@ def gate_record(token: str, *, env: Mapping[str, str] | None = None) -> dict[str
         raise SafetyError("Review authorization does not require approval")
     return record
 
+def bind_gate_session(
+    token: str,
+    session_name: str,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Bind an approval gate to the actual session name returned by CAO."""
+    if not session_name.strip():
+        raise SafetyError("CAO session name is required")
+    with safety_lock(env) as directory:
+        path = directory / "review-authorizations.json"
+        try:
+            authorizations = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            raise SafetyError("Invalid or unknown review authorization")
+        record = authorizations.get(token) if isinstance(authorizations, dict) else None
+        if not isinstance(record, dict) or record.get("consumed"):
+            raise SafetyError("Invalid or already-consumed review authorization")
+        if record.get("post_mode") != "approval":
+            return
+        record["session_name"] = session_name.strip()
+        _atomic_write(path, authorizations)
+
 
 def terminate_gate(
     token: str,
