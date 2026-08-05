@@ -74,7 +74,7 @@ def _render_review(review: dict, digest: str, canonical: str, head_oid: str) -> 
         "GitHub review approval requested\n"
         f"PR: {canonical}\nHead SHA: {head_oid}\nEvent: {review['event']}\nBody:\n{review['body']}\n"
         f"Inline comments:\n{comments}\nDigest: {digest}\n\n"
-        "Approve this draft with `task cao:review:approve -- --pr URL`; a new push closes it.\n"
+        f"Approve this draft with `task cao:review:approve -- --pr {canonical}`; a new push closes it.\n"
     )
 
 

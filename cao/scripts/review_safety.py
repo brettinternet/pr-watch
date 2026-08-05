@@ -396,7 +396,7 @@ def activate_gate_authorization(
             raise SafetyError("Invalid or already-consumed review authorization")
         if record.get("post_mode") != "approval":
             raise SafetyError("Review authorization does not require approval")
-        if record.get("pr_url") != canonical or str(record.get("head_oid", "")) != head_oid:
+        if canonicalize_pr_url(str(record.get("pr_url", ""))) != canonical or str(record.get("head_oid", "")) != head_oid:
             raise SafetyError("Approval is bound to a different PR head")
         if review["commit_id"] != head_oid:
             raise SafetyError("Approval review is bound to a different commit")

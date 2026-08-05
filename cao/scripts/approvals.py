@@ -49,7 +49,11 @@ def _pending(environment: dict[str, str], canonical: str | None = None) -> list[
             continue
         if not isinstance(record.get("review"), dict):
             continue
-        if canonical is not None and record.get("pr_url") != canonical:
+        try:
+            record_canonical = canonicalize_pr_url(str(record.get("pr_url", "")))
+        except SafetyError:
+            continue
+        if canonical is not None and record_canonical != canonical:
             continue
         records.append((token, record))
     return records
@@ -106,13 +110,15 @@ def _list(environment: dict[str, str]) -> int:
             print()
         review = record["review"]
         comments = review.get("comments", []) if isinstance(review, dict) else []
-        print(f"PR: {record.get('pr_url', '')}")
+        pr_url = canonicalize_pr_url(str(record["pr_url"]))
+        print(f"PR: {pr_url}")
         print(f"Head SHA: {record.get('head_oid', '')}")
         print(f"Event: {review.get('event', '')}")
         print(f"Digest: {str(record.get('review_digest', ''))[:12]}...")
         print(f"Requested at: {record.get('requested_at', '')}")
         print(f"Draft body: {review.get('body', '')}")
         print(f"Inline comments: {len(comments)}")
+        print(f"Next: task cao:review:approve -- --pr {pr_url}")
     return 0
 
 

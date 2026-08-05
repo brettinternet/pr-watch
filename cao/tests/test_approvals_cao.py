@@ -79,6 +79,22 @@ class ApprovalsCaoTests(unittest.TestCase):
                 self.assertEqual(rendered, "No pending review approvals.\n")
 
 
+    def test_list_displays_approval_command_for_each_pending_draft(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            environment = self.env(control, state)
+            token = self.gate_with_draft(control, state)
+            path = Path(control) / "review-authorizations.json"
+            authorizations = json.loads(path.read_text(encoding="utf-8"))
+            authorizations[token]["pr_url"] = "https://github.com/Acme/Widgets/pull/007"
+            path.write_text(json.dumps(authorizations), encoding="utf-8")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch("sys.stdout") as output:
+                self.assertEqual(approvals.main(["list"]), 0)
+            rendered = "".join(call.args[0] for call in output.write.call_args_list)
+            self.assertIn(f"Next: task cao:review:approve -- --pr {PR}", rendered)
+
+
+
+
     def test_approval_notify_resolves_pushover_hook(self) -> None:
         with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
             environment = self.env(
@@ -122,6 +138,10 @@ class ApprovalsCaoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
             environment = self.env(control, state)
             token = self.gate_with_draft(control, state)
+            path = Path(control) / "review-authorizations.json"
+            authorizations = json.loads(path.read_text(encoding="utf-8"))
+            authorizations[token]["pr_url"] = "https://github.com/Acme/Widgets/pull/007"
+            path.write_text(json.dumps(authorizations), encoding="utf-8")
             with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
                 approvals.subprocess,
                 "run",
@@ -206,6 +226,7 @@ class ApprovalsCaoTests(unittest.TestCase):
             self.assertIn("GitHub review approval requested", rendered)
             self.assertIn("Check this boundary.", rendered)
             self.assertIn(review_safety.review_digest(REVIEW), rendered)
+            self.assertIn(f"task cao:review:approve -- --pr {PR}", rendered)
 
 
 if __name__ == "__main__":
