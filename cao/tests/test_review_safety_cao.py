@@ -194,17 +194,24 @@ class ReviewSafetyCaoTests(unittest.TestCase):
             with self.assertRaisesRegex(review_safety.SafetyError, "configured repository scope"):
                 review_safety.consume_authorization(token, CANONICAL, now=101, env=changed)
 
-    def test_request_stores_immutable_digest_and_is_idempotent_for_same_draft(self) -> None:
+    def test_request_stages_revisions_and_is_idempotent_for_same_draft(self) -> None:
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as state:
             token = self.gate(directory)
             first = self.request(directory, state, token)
             second = self.request(directory, state, token)
-            events = (Path(state) / "events.jsonl").read_text(encoding="utf-8").splitlines()
-            self.assertEqual(len(events), 1)
-            self.assertEqual(json.loads(events[0])["event"], "approval-requested")
+            self.assertEqual(first["reused"], "false")
+            self.assertEqual(second["reused"], "true")
             different = {**REVIEW, "comments": [{**REVIEW["comments"][0], "line": 43}]}
-            with self.assertRaisesRegex(review_safety.SafetyError, "already owns"):
-                self.request(directory, state, token, different)
+            revised = self.request(directory, state, token, different)
+            self.assertEqual(revised["revision"], "2")
+            events = (Path(state) / "events.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(events), 2)
+            record = json.loads((Path(directory) / "review-authorizations.json").read_text(encoding="utf-8"))[token]
+            self.assertEqual(record["review"], review_safety.canonical_review(different))
+            self.assertEqual([item["digest"] for item in record["review_revisions"]], [review_safety.review_digest(REVIEW), review_safety.review_digest(different)])
+            environment = self.env(directory, PR_WATCH_REPOSITORY="acme/widgets")
+            fresh = review_safety.activate_gate_authorization(token, CANONICAL, head_oid=HEAD, review=REVIEW, env=environment)
+            self.assertEqual(review_safety.read_authorization(fresh, env=environment)["review"], review_safety.canonical_review(REVIEW))
 
     def test_activation_requires_review_head_digest_and_direct_reviewer_bindings(self) -> None:
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as state:

@@ -118,6 +118,8 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertIn("Head OID: head-seven", message)
             self.assertIn("Authorization token: authorization-token", message)
             self.assertIn("Post mode: approval", message)
+            self.assertIn("Session name: review-acme-widgets-7-head-seven", message)
+            self.assertIn('task cao:review:send -- "review-acme-widgets-7-head-seven"', message)
             self.assertIn("review instructions", message)
             self.assertIn(str(fixture_root / "scripts" / "publish-review.sh"), message)
             self.assertIn(str(fixture_root / "scripts" / "request-review-approval.sh"), message)
@@ -134,6 +136,7 @@ class DispatchCaoTests(unittest.TestCase):
             indexed = json.loads((fixture_root / "control" / "session-dispatches.jsonl").read_text(encoding="utf-8"))
             self.assertEqual(indexed["session_name"], "review-session")
             self.assertTrue(authorize.call_args.kwargs["inline_comments"])
+            self.assertEqual(authorize.call_args.kwargs["session_name"], "review-acme-widgets-7-head-seven")
             notify.assert_called_once()
 
     def test_review_launch_failure_records_stderr_and_does_not_mark_dispatch(self) -> None:

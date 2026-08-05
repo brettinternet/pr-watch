@@ -55,6 +55,25 @@ def api_base() -> str:
     return f"http://localhost:{port}"
 
 
+def pending_approval_sessions() -> set[str]:
+    path = control_dir() / "review-authorizations.json"
+    try:
+        authorizations = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return set()
+    if not isinstance(authorizations, dict):
+        return set()
+    return {
+        str(record["session_name"])
+        for record in authorizations.values()
+        if isinstance(record, dict)
+        and not record.get("consumed")
+        and record.get("post_mode") == "approval"
+        and record.get("review_digest")
+        and isinstance(record.get("session_name"), str)
+        and record["session_name"]
+    }
+
 def api_get(path: str) -> Any:
     url = f"{api_base()}{path}"
     try:
@@ -305,6 +324,7 @@ def main(argv: list[str]) -> int:
         return 1
 
     tmux_sessions = live_tmux_sessions()
+    pending_sessions = pending_approval_sessions()
     stalls = load_stalls()
     now = time.time()
     seen: set[str] = set()
@@ -326,6 +346,12 @@ def main(argv: list[str]) -> int:
             if not parsed.dry_run and api_delete(f"/sessions/{parse.quote(session_name, safe='')}"):
                 stalls.pop(terminal_id, None)
                 remove_failure(terminal_id)
+            continue
+
+        if session_name in pending_sessions and status != "error":
+            blocked += 1
+            print(f"pending approval: {label}; preserving interactive session")
+            stalls.pop(terminal_id, None)
             continue
 
         if status == "waiting_user_answer":

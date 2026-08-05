@@ -82,6 +82,44 @@ class ReapSessionsTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(self.deleted), 2)
         self.assertIn("reaping", output)
+
+    def test_completed_session_with_pending_approval_is_preserved(self) -> None:
+        (self.control / "review-authorizations.json").write_text(
+            json.dumps(
+                {
+                    "token": {
+                        "consumed": False,
+                        "post_mode": "approval",
+                        "review_digest": "digest",
+                        "session_name": "cao-session",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        code, output = self.run_reaper([terminal("aaaaaaaa", "completed")])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.deleted, [])
+        self.assertIn("pending approval", output)
+
+    def test_error_session_with_pending_approval_is_reaped(self) -> None:
+        (self.control / "review-authorizations.json").write_text(
+            json.dumps(
+                {
+                    "token": {
+                        "consumed": False,
+                        "post_mode": "approval",
+                        "review_digest": "digest",
+                        "session_name": "cao-session",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        code, output = self.run_reaper([terminal("aaaaaaaa", "error")])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.deleted), 1)
+        self.assertIn("reaping", output)
     def test_provider_failure_overrides_idle_and_reaps_immediately(self) -> None:
         failure_dir = self.control / "session-failures"
         failure_dir.mkdir()

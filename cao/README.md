@@ -90,21 +90,26 @@ task --exit-code cao:review:dispatch -- --pr URL --provider opencode
 
 ## Approval workflow
 
-`auto` publication posts a validated review directly. `approval` stores the immutable draft locally and exits the reviewer session; it never waits on a terminal or mailbox.
+`auto` publication posts a validated review directly. `approval` stages an immutable draft revision locally, notifies the configured hook, and keeps the detached CAO session available for human follow-up. Continue the same reviewer through the project-scoped CAO command or attach to its tmux session; the dashboard remains observation-only for this workflow.
 
 ```sh
-# List and inspect locally stored immutable drafts.
+# List and inspect the latest locally staged revision.
 task cao:review:pending
 task cao:review:show -- --pr URL
 
-# Publish only after a person selects the pending draft.
-task cao:review:approve -- --pr URL
+# Ask the same reviewer to investigate or revise, then stage another revision.
+task cao:review:send -- SESSION_NAME "Re-check the fallback behavior"
+tmux attach -t SESSION_NAME
 
-# Close a pending draft without posting it.
+# Publish the latest revision, or pin the exact digest shown by review:show.
+task cao:review:approve -- --pr URL
+task cao:review:approve -- --pr URL --digest SHA256
+
+# Close the approval and its CAO session without posting.
 task cao:review:decline -- --pr URL
 ```
 
-At approval time, PR state, head SHA, configured scope, optional direct reviewer, canonical draft digest, emergency latch, and single-use authorization are rechecked. A stale or closed PR terminates the gate without posting.
+Each changed draft is retained by digest. Approval without `--digest` selects the latest staged revision; supplying a digest selects that exact staged revision. At approval time, PR state, head SHA, configured scope, optional direct reviewer, selected draft digest, emergency latch, and single-use authorization are rechecked. Approval, decline, a stale or closed PR, or a removed direct review request closes the CAO session. `sessions:reap` preserves completed sessions while their approval remains pending.
 
 ## Babysitting
 
@@ -142,7 +147,7 @@ task cao:babysit:state:clear
 task cao:state:clear
 ```
 
-`sessions:reap` removes completed PR Watch reviewer and babysitter sessions only. `shutdown` applies to the project-local CAO home, not another project's CAO data. An emergency clear does not restart the server or any watcher.
+`sessions:reap` removes completed PR Watch reviewer and babysitter sessions except reviewer sessions with a pending approval. `shutdown` applies to the project-local CAO home, not another project's CAO data. An emergency clear does not restart the server or any watcher.
 
 New sessions are named by work type, repository, pull request, and initial revision, for example `review-acme-widgets-7-a1b2c3d4e5f6` or `babysit-acme-widgets-7-a1b2c3d4e5f6`.
 

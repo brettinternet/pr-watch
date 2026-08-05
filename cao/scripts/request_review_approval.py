@@ -69,16 +69,30 @@ def parse_args(argv: list[str]) -> tuple[str, str, str, str, str, str, str]:
     return token, pr_url, head_oid, direct_reviewer, methods, hook, review_file
 
 
-def _render_review(review: dict, digest: str, canonical: str, head_oid: str) -> str:
+def _render_review(
+    review: dict,
+    digest: str,
+    canonical: str,
+    head_oid: str,
+    session_name: str = "",
+) -> str:
     comments = "\n".join(
         f"- {comment['path']}:{comment['line']} {comment['side']}: {comment['body']}"
         for comment in review["comments"]
     ) or "- none"
+    interaction = ""
+    if session_name:
+        interaction = (
+            f"Continue with `task cao:review:send -- {session_name} \"MESSAGE\"` or "
+            f"`tmux attach -t {session_name}`.\n"
+        )
     return (
         "GitHub review approval requested\n"
         f"PR: {canonical}\nHead SHA: {head_oid}\nEvent: {review['event']}\nBody:\n{review['body']}\n"
         f"Inline comments:\n{comments}\nDigest: {digest}\n\n"
-        f"Approve this draft with `task cao:review:approve -- --pr {canonical}`; a new push closes it.\n"
+        f"{interaction}"
+        f"Approve this exact draft with `task cao:review:approve -- --pr {canonical} --digest {digest}`.\n"
+        f"Omit `--digest` to approve the latest staged revision. A new push closes approval.\n"
     )
 
 
@@ -174,16 +188,38 @@ def send_request(
         elif resolve_scope(canonical, env=environment) != scope:
             raise SafetyError("Review authorization no longer matches configured scope")
         if record.get("review_digest") == digest:
-            return {"digest": digest, "reused": "true"}
-        if record.get("review_digest"):
-            raise SafetyError("Review authorization already owns an outstanding approval draft; issue a new authorization to request a revised draft")
+            revisions = record.get("review_revisions")
+            revision_count = len(revisions) if isinstance(revisions, list) else 1
+            return {
+                "digest": digest,
+                "reused": "true",
+                "revision": str(revision_count),
+                "session_name": str(record.get("session_name", "")),
+            }
         path = directory / "review-authorizations.json"
         authorizations = json.loads(path.read_text(encoding="utf-8"))
-        authorizations[token].update(
+        stored = authorizations[token]
+        revisions = stored.get("review_revisions")
+        if not isinstance(revisions, list):
+            revisions = []
+            previous_review = stored.get("review")
+            previous_digest = stored.get("review_digest")
+            if isinstance(previous_review, dict) and isinstance(previous_digest, str) and previous_digest:
+                revisions.append(
+                    {
+                        "digest": previous_digest,
+                        "review": previous_review,
+                        "requested_at": str(stored.get("requested_at", "")),
+                    }
+                )
+        requested_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        revisions.append({"digest": digest, "review": review, "requested_at": requested_at})
+        stored.update(
             {
                 "review": review,
                 "review_digest": digest,
-                "requested_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "review_revisions": revisions,
+                "requested_at": requested_at,
                 "notification_hook": selected_hook,
                 "notification_methods": selected_methods,
             }
@@ -199,7 +235,12 @@ def send_request(
             methods=selected_methods,
             hook=selected_hook,
         )
-        return {"digest": digest, "reused": "false"}
+        return {
+            "digest": digest,
+            "reused": "false",
+            "revision": str(len(revisions)),
+            "session_name": str(stored.get("session_name", "")),
+        }
 
 
 def main(argv: list[str]) -> int:
@@ -221,6 +262,16 @@ def main(argv: list[str]) -> int:
             hook=hook,
         )
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+        print(
+            _render_review(
+                canonical_review(review),
+                result["digest"],
+                canonicalize_pr_url(pr_url),
+                head_oid,
+                result.get("session_name", ""),
+            ),
+            end="",
+        )
         return 0
     except SafetyError as exc:
         print(str(exc), file=sys.stderr)

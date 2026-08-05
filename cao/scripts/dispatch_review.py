@@ -46,6 +46,7 @@ REVIEW_MESSAGE_TEMPLATE = Template(
 PR URL: $pr_url
 Head OID: $head_oid
 Direct reviewer: $direct_reviewer
+Session name: $session_name
 Post mode: $post_mode
 Inline comments: $inline_comments
 Authorization token: $authorization
@@ -55,10 +56,11 @@ Review file: $review_file
 
 Instructions:
 $instructions
+Use only these publication commands:
 - automatic mode: $publish_script_arg --authorization "$authorization" --pr "$pr_url" --head-oid "$head_oid" --direct-reviewer "$direct_reviewer_arg" --review-file $review_file_arg
 - approval mode: $approval_script_arg --authorization "$authorization" --pr "$pr_url" --head-oid "$head_oid" --direct-reviewer "$direct_reviewer_arg" --review-file $review_file_arg$method_arg$hook_arg
 After automatic publication, notify with: $notify_script_arg --event reviewed --pr "$pr_url" --head-oid "$head_oid" --state-dir $state_dir_arg$method_arg$hook_arg
-The approval request is sent exactly once; do not wait or poll after requesting it.
+In approval mode, stage the initial draft and every user-requested revision with the supplied approval command. Never publish it yourself. The detached session remains available at `$session_name`; a human can continue with `task cao:review:send -- "$session_name" "MESSAGE"` or `tmux attach -t "$session_name"`, then approve a staged digest with the external approval CLI.
 """
 )
 USAGE = """Usage: scripts/dispatch-review.sh --pr URL [options]
@@ -334,6 +336,7 @@ def main(argv: list[str]) -> int:
         return fail("Review publication requires a PR head OID (--head-oid or a successful gh pr view).")
 
     direct_reviewer = str(values["direct_reviewer"]).strip().lstrip("@").lower()
+    requested_session_name = work_session_name("review", pr_url, head_oid)
     dispatch_policy_hash = policy_hash(
         profile="pr-watch-reviewer",
         instructions=instructions,
@@ -355,6 +358,7 @@ def main(argv: list[str]) -> int:
             head_oid=head_oid,
             post_mode=post_mode,
             inline_comments=str(values["inline_comments"]) == "true",
+            session_name=requested_session_name,
             env=safety_environment,
         )
     except RateLimitError as exc:
@@ -371,6 +375,7 @@ def main(argv: list[str]) -> int:
     review_file_arg = shlex.quote(str(review_file))
     message = REVIEW_MESSAGE_TEMPLATE.substitute(
         pr_url=pr_url,
+        session_name=requested_session_name,
         head_oid=head_oid,
         direct_reviewer=direct_reviewer or "none",
         direct_reviewer_arg=direct_reviewer,
@@ -395,7 +400,7 @@ def main(argv: list[str]) -> int:
         "--agents",
         "pr-watch-reviewer",
         "--session-name",
-        work_session_name("review", pr_url, head_oid),
+        requested_session_name,
         "--provider",
         cao_provider,
         "--headless",

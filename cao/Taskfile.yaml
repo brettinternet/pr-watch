@@ -51,6 +51,9 @@ tasks:
   review:decline:
     desc: Decline a pending review draft
     cmd: ./scripts/with-env.sh review:decline {{.CLI_ARGS}}
+  review:send:
+    desc: Send a follow-up prompt to a review session
+    cmd: ./scripts/with-env.sh review:send {{.CLI_ARGS}}
   babysit:once:
     desc: Discover and dispatch babysitters for owned PRs
     cmd: ./scripts/with-env.sh babysit:once {{.CLI_ARGS}}

@@ -49,6 +49,7 @@ class ApprovalsCaoTests(unittest.TestCase):
         head: str = HEAD,
         post_mode: str = "approval",
         direct_reviewer: str = "",
+        session_name: str = "",
     ) -> str:
         environment = self.env(control, state)
         token = review_safety.reserve_dispatch_and_issue_authorization(
@@ -57,6 +58,7 @@ class ApprovalsCaoTests(unittest.TestCase):
             post_mode=post_mode,
             head_oid=head,
             direct_reviewer=direct_reviewer,
+            session_name=session_name,
             now=100,
             env=environment,
         )
@@ -152,15 +154,73 @@ class ApprovalsCaoTests(unittest.TestCase):
                 ],
             ) as run, mock.patch.object(approvals, "post_review", return_value=(0, False)) as post, mock.patch.object(
                 approvals, "_notify"
-            ) as notify:
+            ) as notify, mock.patch.object(approvals, "_close_session") as close:
                 self.assertEqual(approvals.main(["approve", "--pr", PR]), 0)
             post.assert_called_once_with(PR, review_safety.canonical_review(REVIEW))
             notify.assert_called_once()
             self.assertEqual(notify.call_args.kwargs["event"], "reviewed")
+            close.assert_called_once()
             record = json.loads((Path(control) / "review-authorizations.json").read_text(encoding="utf-8"))[token]
             self.assertTrue(record["consumed"])
             self.assertEqual(run.call_args_list[0].args[0], ["gh", "pr", "view", PR, "--json", "headRefOid,state"])
 
+
+    def test_digest_selects_an_older_revision_while_omission_selects_latest(self) -> None:
+        revised = {**REVIEW, "comments": [{**REVIEW["comments"][0], "line": 43}]}
+        for digest, expected in ((review_safety.review_digest(REVIEW), REVIEW), ("", revised)):
+            with self.subTest(digest=digest or "latest"), tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+                environment = self.env(control, state)
+                token = self.gate_with_draft(control, state, session_name="review-session")
+                with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                    request_review_approval.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0, "", ""),
+                ):
+                    request_review_approval.send_request(PR, HEAD, revised, token=token)
+                argv = ["approve", "--pr", PR]
+                if digest:
+                    argv += ["--digest", digest]
+                head = subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": HEAD, "state": "OPEN"}), "")
+                response = mock.MagicMock()
+                response.__enter__.return_value = response
+                with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                    approvals.subprocess, "run", return_value=head
+                ), mock.patch.object(approvals, "post_review", return_value=(0, False)) as post, mock.patch.object(
+                    approvals, "_notify"
+                ), mock.patch.object(approvals.request, "urlopen", return_value=response) as urlopen:
+                    self.assertEqual(approvals.main(argv), 0)
+                post.assert_called_once_with(PR, review_safety.canonical_review(expected))
+                sent = urlopen.call_args.args[0]
+                self.assertEqual(sent.get_method(), "DELETE")
+                self.assertTrue(sent.full_url.endswith("/sessions/review-session"))
+
+    def test_unknown_digest_is_rejected_before_github_access(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            environment = self.env(control, state)
+            self.gate_with_draft(control, state)
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                approvals.subprocess, "run"
+            ) as run, mock.patch.object(approvals, "post_review") as post:
+                self.assertEqual(
+                    approvals.main(["approve", "--pr", PR, "--digest", "0" * 64]),
+                    review_safety.SAFETY_EXIT_CODE,
+                )
+            run.assert_not_called()
+            post.assert_not_called()
+
+    def test_decline_closes_bound_cao_session(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            environment = self.env(control, state, CAO_SERVER_PORT="9988")
+            self.gate_with_draft(control, state, session_name="review-session")
+            response = mock.MagicMock()
+            response.__enter__.return_value = response
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                approvals.request, "urlopen", return_value=response
+            ) as urlopen:
+                self.assertEqual(approvals.main(["decline", "--pr", PR]), 0)
+            sent = urlopen.call_args.args[0]
+            self.assertEqual(sent.get_method(), "DELETE")
+            self.assertEqual(sent.full_url, "http://localhost:9988/sessions/review-session")
 
     def test_approve_restores_pending_draft_after_github_client_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
@@ -192,17 +252,24 @@ class ApprovalsCaoTests(unittest.TestCase):
     def test_approve_stale_head_terminates_gate_without_post(self) -> None:
         with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
             environment = self.env(control, state)
-            token = self.gate_with_draft(control, state)
+            token = self.gate_with_draft(control, state, session_name="review-session")
+            response = mock.MagicMock()
+            response.__enter__.return_value = response
             with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
                 approvals.subprocess,
                 "run",
                 return_value=subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": "new-head", "state": "OPEN"}), ""),
-            ), mock.patch.object(approvals, "post_review") as post:
+            ), mock.patch.object(approvals, "post_review") as post, mock.patch.object(
+                approvals.request, "urlopen", return_value=response
+            ) as urlopen:
                 self.assertEqual(approvals.main(["approve", "--pr", PR]), review_safety.SAFETY_EXIT_CODE)
             post.assert_not_called()
             record = json.loads((Path(control) / "review-authorizations.json").read_text(encoding="utf-8"))[token]
             self.assertTrue(record["consumed"])
             self.assertEqual(record["terminal_reason"], "head-changed")
+            sent = urlopen.call_args.args[0]
+            self.assertEqual(sent.get_method(), "DELETE")
+            self.assertTrue(sent.full_url.endswith("/sessions/review-session"))
 
     def test_approve_closed_pr_terminates_gate(self) -> None:
         with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:

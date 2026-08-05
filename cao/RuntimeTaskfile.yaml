@@ -74,6 +74,10 @@ tasks:
     desc: Decline a pending review draft
     deps: [install]
     cmd: ./scripts/approvals.sh decline {{.CLI_ARGS}}
+  review:send:
+    desc: Send a follow-up prompt to a review session
+    deps: [server:start]
+    cmd: cao session send {{.CLI_ARGS}}
   babysit:once:
     desc: Discover and dispatch babysitters for owned PRs
     deps: [server:start]

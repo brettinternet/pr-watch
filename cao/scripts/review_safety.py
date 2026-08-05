@@ -211,6 +211,7 @@ def reserve_dispatch_and_issue_authorization(
     post_mode: str = "auto",
     inline_comments: bool = True,
     head_oid: str = "",
+    session_name: str = "",
     now: float | None = None,
     env: Mapping[str, str] | None = None,
 ) -> str:
@@ -265,6 +266,7 @@ def reserve_dispatch_and_issue_authorization(
             "post_mode": post_mode,
             "inline_comments": inline_comments,
             "head_oid": head_oid.strip(),
+            "session_name": session_name.strip(),
         }
         if post_mode == "approval":
             authorizations[token]["expires_at"] = None
@@ -420,8 +422,17 @@ def activate_gate_authorization(
             raise SafetyError("Approval review is bound to a different commit")
         if str(record.get("direct_reviewer", "")) != direct_reviewer.lower():
             raise SafetyError("Review authorization is bound to a different direct reviewer")
-        if str(record.get("review_digest", "")) != digest:
-            raise SafetyError("Approval does not match the authorized review draft")
+        revisions = record.get("review_revisions")
+        authorized = str(record.get("review_digest", "")) == digest
+        if isinstance(revisions, list):
+            authorized = authorized or any(
+                isinstance(revision, dict)
+                and revision.get("digest") == digest
+                and revision.get("review") == review
+                for revision in revisions
+            )
+        if not authorized:
+            raise SafetyError("Approval does not match an authorized review draft")
         scope = str(record.get("scope", ""))
         values = publication_environment(env)
         configured = [name for name in SCOPE_VARS if values.get(name, "").strip()]

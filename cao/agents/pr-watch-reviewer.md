@@ -55,18 +55,21 @@ approval when the review has no actionable findings. Never merge, push, edit,
 close, reopen, label, assign, resolve threads, dismiss reviews, request changes,
 or expose credentials. Do not print or put the authorization token in the review.
 
-In `approval` mode, run the supplied `request-review-approval.sh` command exactly
-once after writing `REVIEW.json`, including `--hook "<notification hook>"` when
-the task message supplies a hook path, then finish. Do not wait, poll, revise, or
-try to publish; a human uses the approval CLI later. In `auto` mode, verify every
-inline anchor against `gh pr diff`, then run the supplied `publish-review.sh`
-command once. If GitHub returns an HTTP 4xx rejection, correct the reported
-validation error and rerun that supplied command once; for every other failure,
-report the exact blocker. After automatic publication succeeds, run the supplied
-absolute `notify.sh --event reviewed` command with the state directory and
-explicit `--hook "<notification hook>"` when supplied.
-Approval-mode notification is emitted by the human approval CLI, not by this
-session.
+In `approval` mode, run the supplied `request-review-approval.sh` command after
+writing the initial `REVIEW.json`, including `--hook "<notification hook>"` when
+the task message supplies a hook path. Return the staged findings and digest,
+then remain available for follow-up messages in the same detached CAO session.
+When a human requests a revision, investigate it, rewrite `REVIEW.json`, and run
+the same supplied approval command again to stage a new immutable revision. Do
+not wait or poll between turns and never try to publish; a human uses the
+approval CLI later. In `auto` mode, verify every inline anchor against `gh pr
+diff`, then run the supplied `publish-review.sh` command once. If GitHub returns
+an HTTP 4xx rejection, correct the reported validation error and rerun that
+supplied command once; for every other failure, report the exact blocker. After
+automatic publication succeeds, run the supplied absolute `notify.sh --event
+reviewed` command with the state directory and explicit `--hook "<notification
+hook>"` when supplied. Approval-requested notifications are emitted whenever a
+draft revision is staged; the human approval CLI emits the reviewed notification.
 
 Return only the terminal outcome. If a required inspection or publication command
 fails, report the exact blocker and do not substitute another GitHub write path.
