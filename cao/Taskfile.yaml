@@ -67,7 +67,7 @@ tasks:
     desc: List CAO sessions for this project
     cmd: ./scripts/with-env.sh sessions {{.CLI_ARGS}}
   sessions:reap:
-    desc: Shut down completed PR Watch sessions
+    desc: Shut down eligible PR Watch sessions
     cmd: ./scripts/with-env.sh sessions:reap {{.CLI_ARGS}}
   shutdown:
     desc: Shut down all CAO sessions for this project

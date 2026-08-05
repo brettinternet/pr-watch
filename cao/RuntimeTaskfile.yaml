@@ -95,7 +95,7 @@ tasks:
     deps: [install]
     cmd: ./scripts/session_status.py
   sessions:reap:
-    desc: Shut down completed PR Watch sessions
+    desc: Shut down eligible PR Watch sessions
     deps: [install]
     cmd: ./scripts/reap-sessions.sh
   shutdown:

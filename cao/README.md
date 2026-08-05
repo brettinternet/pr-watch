@@ -109,7 +109,7 @@ task cao:review:approve -- --pr URL --digest SHA256
 task cao:review:decline -- --pr URL
 ```
 
-Each changed draft is retained by digest. Approval without `--digest` selects the latest staged revision; supplying a digest selects that exact staged revision. At approval time, PR state, head SHA, configured scope, optional direct reviewer, selected draft digest, emergency latch, and single-use authorization are rechecked. Approval, decline, a stale or closed PR, or a removed direct review request closes the CAO session. `sessions:reap` preserves completed sessions while their approval remains pending.
+Each changed draft is retained by digest. Approval without `--digest` selects the latest staged revision; supplying a digest selects that exact staged revision. At approval time, PR state, head SHA, configured scope, optional direct reviewer, selected draft digest, emergency latch, and single-use authorization are rechecked. Approval, decline, a stale or closed PR, or a removed direct review request closes the CAO session. `sessions:reap` preserves live, healthy sessions while their approval remains pending; failed or tmux-orphaned sessions remain reapable.
 
 ## Babysitting
 
@@ -147,9 +147,9 @@ task cao:babysit:state:clear
 task cao:state:clear
 ```
 
-`sessions:reap` removes completed PR Watch reviewer and babysitter sessions except reviewer sessions with a pending approval. `shutdown` applies to the project-local CAO home, not another project's CAO data. An emergency clear does not restart the server or any watcher.
+`sessions:reap` removes eligible completed, failed, stalled, and tmux-orphaned PR Watch sessions. It preserves live, healthy reviewer sessions with a pending approval. `shutdown` applies to the project-local CAO home, not another project's CAO data. An emergency clear does not restart the server or any watcher.
 
-New sessions are named by work type, repository, pull request, and initial revision, for example `review-acme-widgets-7-a1b2c3d4e5f6` or `babysit-acme-widgets-7-a1b2c3d4e5f6`.
+CAO prefixes live session names with `cao-`. Names identify work type, repository, pull request, and initial revision, for example `cao-review-acme-widgets-7-a1b2c3d4e5f6` or `cao-babysit-acme-widgets-7-a1b2c3d4e5f6`.
 
 ## Configuration and notifications
 
