@@ -43,6 +43,12 @@ tasks:
     desc: Discover and dispatch currently requested reviews
     deps: [server:start]
     cmd: ./scripts/watch-review-requests.sh {{.CLI_ARGS}}
+  review:heartbeat:
+    desc: Show the latest review discovery heartbeat
+    cmd: jq . .pr-watch/review-requests/heartbeat.json
+  review:events:
+    desc: List review discovery and dispatch events
+    cmd: jq -c . .pr-watch/review-requests/events.jsonl
   review:watch:
     desc: Run bounded recurring review discovery (--minutes required)
     deps: [server:start]

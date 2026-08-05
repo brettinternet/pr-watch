@@ -121,6 +121,10 @@ A babysitter works in its CAO per-PR directory. It may make minimal, verified fi
 ```sh
 # Sessions and local service.
 task cao:sessions
+# Latest discovery result and the event history explaining rejected candidates.
+task cao:review:heartbeat
+task cao:review:events
+
 task cao:sessions:reap
 task cao:shutdown
 task cao:server:stop

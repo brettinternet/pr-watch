@@ -27,6 +27,12 @@ tasks:
   review:once:
     desc: Discover and dispatch currently requested reviews
     cmd: ./scripts/with-env.sh review:once {{.CLI_ARGS}}
+  review:heartbeat:
+    desc: Show the latest review discovery heartbeat
+    cmd: ./scripts/with-env.sh review:heartbeat {{.CLI_ARGS}}
+  review:events:
+    desc: List review discovery and dispatch events
+    cmd: ./scripts/with-env.sh review:events {{.CLI_ARGS}}
   review:watch:
     desc: Run bounded recurring review discovery (--minutes required)
     cmd: ./scripts/with-env.sh review:watch {{.CLI_ARGS}}
