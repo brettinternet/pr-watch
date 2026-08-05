@@ -39,6 +39,9 @@ from typing import Any, Iterator, Mapping
 from urllib import error, parse, request
 
 from cao_env import cao_root, control_dir
+from session_failures import load as load_failure
+from session_failures import prune as prune_failures
+from session_failures import remove as remove_failure
 
 PROFILES = frozenset({"pr-watch-reviewer", "pr-watch-babysitter"})
 DEFAULT_STALL_SECONDS = 1800
@@ -181,14 +184,17 @@ def main(argv: list[str]) -> int:
     for session_name, terminal in observed:
         terminal_id = str(terminal["id"])
         seen.add(terminal_id)
-        status = str(terminal.get("status") or "unknown").lower()
-        label = f"{session_name}/{terminal_id} ({status})"
+        failure = load_failure(terminal_id)
+        status = "error" if failure else str(terminal.get("status") or "unknown").lower()
+        suffix = f": {failure['detail']}" if failure else ""
+        label = f"{session_name}/{terminal_id} ({status}{suffix})"
 
         if tmux_sessions and session_name not in tmux_sessions:
             orphaned += 1
             print(f"orphaned: {label} has no tmux session")
             if not parsed.dry_run and api_delete(f"/sessions/{parse.quote(session_name, safe='')}"):
                 stalls.pop(terminal_id, None)
+                remove_failure(terminal_id)
             continue
 
         if status == "waiting_user_answer":
@@ -203,6 +209,7 @@ def main(argv: list[str]) -> int:
                 if api_delete(f"/sessions/{parse.quote(session_name, safe='')}"):
                     reaped += 1
                     stalls.pop(terminal_id, None)
+                    remove_failure(terminal_id)
                 else:
                     print(f"failed to shut down {label}", file=sys.stderr)
             else:
@@ -234,6 +241,8 @@ def main(argv: list[str]) -> int:
 
     for terminal_id in set(stalls) - seen:
         stalls.pop(terminal_id, None)
+    if not parsed.dry_run:
+        prune_failures(seen)
     if not parsed.dry_run:
         save_stalls(stalls)
 

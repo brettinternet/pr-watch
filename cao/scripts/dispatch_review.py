@@ -19,6 +19,7 @@ from string import Template
 from typing import Any
 
 from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name, resolve_notification_hook
+from session_failures import failure_dir
 from instruction_policy import (
     DEFAULT_VOICE_INSTRUCTIONS_FILE,
     compose_instructions,
@@ -379,6 +380,8 @@ def main(argv: list[str]) -> int:
         "--headless",
         "--async",
         "--auto-approve",
+        "--env",
+        f"PR_WATCH_SESSION_FAILURE_DIR={failure_dir()}",
         "--working-directory",
         str(workdir),
         message,
