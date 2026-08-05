@@ -340,6 +340,12 @@ def main(argv: list[str]) -> int:
         if status != "waiting_user_answer" and not parsed.dry_run:
             clear_permission_alert(terminal_id)
 
+        if session_name in pending_sessions and status != "error":
+            blocked += 1
+            print(f"pending approval: {label}; preserving interactive session")
+            stalls.pop(terminal_id, None)
+            continue
+
         if tmux_sessions and session_name not in tmux_sessions:
             orphaned += 1
             print(f"orphaned: {label} has no tmux session")
@@ -348,11 +354,6 @@ def main(argv: list[str]) -> int:
                 remove_failure(terminal_id)
             continue
 
-        if session_name in pending_sessions and status != "error":
-            blocked += 1
-            print(f"pending approval: {label}; preserving interactive session")
-            stalls.pop(terminal_id, None)
-            continue
 
         if status == "waiting_user_answer":
             blocked += 1
