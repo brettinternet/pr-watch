@@ -62,6 +62,22 @@ CAO maps these public names to its provider values:
 
 The selected provider must be installed and authenticated in the environment where `cao-server` creates its terminal. `mock` is intended for tests; it is not a replacement for a real provider binary when exercising a live CAO session.
 
+## Terminal backend
+
+CAO defaults to `herdr`. Every review and babysitter CAO session becomes a workspace in the single Herdr session named by `PR_WATCH_HERDR_SESSION` (default: `pr-watch`), keeping all PR Watch agents together while preserving their CAO session names. Install Herdr first:
+
+```sh
+brew install herdr
+```
+
+```dotenv
+# cao/.env
+PR_WATCH_TERMINAL_BACKEND=herdr
+PR_WATCH_HERDR_SESSION=pr-watch
+```
+
+CAO starts the configured Herdr session when needed. Attach to its TUI with `herdr --session pr-watch`; each CAO agent session appears as a workspace. To retain CAO's traditional backend instead, set `PR_WATCH_TERMINAL_BACKEND=tmux`. Changing either setting restarts the project-local CAO server on its next `task cao:server:start`.
+
 ## Review requests
 
 One-shot discovery uses the scope in `cao/.env`, or an explicit command scope:
@@ -99,15 +115,17 @@ task --exit-code cao:review:dispatch -- --pr URL --provider opencode
 
 ## Approval workflow
 
-`auto` publication posts a validated review directly. `approval` stages an immutable draft revision locally, notifies the configured hook, and keeps the detached CAO session available for human follow-up. Continue the same reviewer through the project-scoped CAO command or attach to its tmux session; the dashboard remains observation-only for this workflow.
+`auto` publication posts a validated review directly. `approval` stages an immutable draft revision locally, notifies the configured hook, and keeps the detached CAO session available for human follow-up. Continue the same reviewer through the project-scoped CAO command. With the default Herdr backend, attach to the shared Herdr session; with `tmux`, attach to the named tmux session.
 
 ```sh
 # List and inspect the latest locally staged revision.
 task cao:review:pending
 task cao:review:show -- --pr URL
 
-# Ask the same reviewer to investigate or revise, then stage another revision.
+# Ask the same reviewer to investigate or revise.
 task cao:review:send -- SESSION_NAME "Re-check the fallback behavior"
+herdr --session pr-watch
+# Or when PR_WATCH_TERMINAL_BACKEND=tmux:
 tmux attach -t SESSION_NAME
 
 # Publish the latest revision, or pin the exact digest shown by review:show.
@@ -118,7 +136,7 @@ task cao:review:approve -- --pr URL --digest SHA256
 task cao:review:decline -- --pr URL
 ```
 
-Each changed draft is retained by digest. Approval without `--digest` selects the latest staged revision; supplying a digest selects that exact staged revision. At approval time, PR state, head SHA, configured scope, optional direct reviewer, selected draft digest, emergency latch, and single-use authorization are rechecked. Approval, decline, a stale or closed PR, or a removed direct review request closes the CAO session. `sessions:reap` preserves live, healthy sessions while their approval remains pending; failed or tmux-orphaned sessions remain reapable.
+Each changed draft is retained by digest. Approval without `--digest` selects the latest staged revision; supplying a digest selects that exact staged revision. At approval time, PR state, head SHA, configured scope, optional direct reviewer, selected draft digest, emergency latch, and single-use authorization are rechecked. Approval, decline, a stale or closed PR, or a removed direct review request closes the CAO session. `sessions:reap` preserves live, healthy sessions while their approval remains pending; failed or orphaned sessions remain reapable.
 
 ## Babysitting
 
@@ -164,6 +182,8 @@ CAO prefixes live session names with `cao-`. Names identify work type, repositor
 
 [`example.env`](example.env) is the complete CAO configuration reference. Keep credentials and `cao/.env` untracked.
 
+`PR_WATCH_TERMINAL_BACKEND` accepts `herdr` (default) or `tmux`. For Herdr, `PR_WATCH_HERDR_SESSION` sets one shared multiplexer session for every CAO PR Watch agent; it defaults to `pr-watch`. Herdr must be installed, working, and on `PATH`; set the backend to `tmux` when it is unavailable.
+
 `PR_WATCH_INSTRUCTIONS_FILE` is composed before `PR_WATCH_INSTRUCTIONS`; the inline value therefore takes precedence. The babysitter equivalents are `PR_WATCH_BABYSIT_INSTRUCTIONS_FILE` and `PR_WATCH_BABYSIT_INSTRUCTIONS`. `PR_WATCH_VOICE_INSTRUCTIONS_FILE` supplies shared voice rules for both pipelines, while `PR_WATCH_VOICE_INSTRUCTIONS` is appended afterward under an explicit precedence marker. The corresponding `--instructions`, `--instructions-file`, `--voice-instructions`, and `--voice-instructions-file` options follow the same order.
 
 Set `PR_WATCH_NOTIFICATION_METHODS` to a comma-separated list of `hook`, `pushover`, and `macos`; methods run independently, so `pushover,macos` reaches both. `hook` invokes `PR_WATCH_HOOK`; `pushover` requires both `PUSHOVER_TOKEN` and `PUSHOVER_USER_KEY`; `macos` posts a local system notification through `osascript`. With no methods configured, CAO selects `hook` when `PR_WATCH_HOOK` is set or `pushover` when both Pushover credentials are set.
@@ -173,7 +193,8 @@ Every configured method receives `dispatched`, `approval-requested`, `reviewed`,
 ## Troubleshooting
 
 - `Specify exactly one scope` — configure exactly one scope in `cao/.env`, or pass `--repo`, `--org`, or `--user` to a one-shot command.
+- `PR_WATCH_TERMINAL_BACKEND=herdr requires a working herdr executable` — install it with `brew install herdr`, or set `PR_WATCH_TERMINAL_BACKEND=tmux` and run `task cao:server:start`.
 - Provider startup/authentication failure — authenticate the selected provider in the terminal environment used by CAO, then restart with `task cao:server:stop` and `task cao:server:start`.
-- `Review dispatch rate limit` — wait for the rolling hour or use the documented `--exit-code` Task invocation when automation needs exit 75.
+- Review dispatch rate limit — wait for the rolling hour or use the documented `--exit-code` Task invocation when automation needs exit 75.
 - Dashboard unavailable — run `task cao:server:status`; if necessary, stop then start the CAO server and inspect `cao/.cao/server.log`.
 - Pending draft cannot publish — inspect it with `review:show`; a changed head, closed PR, removed direct reviewer, scope change, or emergency stop intentionally prevents publication.
