@@ -496,3 +496,42 @@ def consume_authorization(
         record["consumed_at"] = current
         _atomic_write(path, authorizations)
         return scope
+
+def restore_authorization_after_rejected_publication(
+    token: str,
+    pr_url: str,
+    *,
+    direct_reviewer: str = "",
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Restore a token after GitHub definitively rejects its review request."""
+    canonical = canonicalize_pr_url(pr_url)
+    with safety_lock(env) as directory:
+        if emergency_active(env):
+            raise SafetyError("Emergency stop is active")
+        path = directory / "review-authorizations.json"
+        try:
+            authorizations = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            raise SafetyError("Invalid or unknown review authorization")
+        record = authorizations.get(token) if isinstance(authorizations, dict) else None
+        if not isinstance(record, dict) or not record.get("consumed"):
+            raise SafetyError("Review authorization is not consumed")
+        if record.get("post_mode") != "auto":
+            raise SafetyError("Review authorization is not an automatic publication token")
+        if record.get("pr_url") != canonical:
+            raise SafetyError("Review authorization is bound to a different PR")
+        if str(record.get("direct_reviewer", "")) != direct_reviewer.lower():
+            raise SafetyError("Review authorization is bound to a different direct reviewer")
+        source_gate = record.get("source_gate")
+        if source_gate:
+            source = authorizations.get(source_gate)
+            if not isinstance(source, dict) or not source.get("consumed") or source.get("post_mode") != "approval":
+                raise SafetyError("Review authorization has an invalid approval source")
+            source["consumed"] = False
+            source.pop("consumed_at", None)
+            del authorizations[token]
+        else:
+            record["consumed"] = False
+            record.pop("consumed_at", None)
+        _atomic_write(path, authorizations)

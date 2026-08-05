@@ -150,7 +150,7 @@ class ApprovalsCaoTests(unittest.TestCase):
                     subprocess.CompletedProcess([], 0, '{"users": [], "teams": []}', ""),
                     subprocess.CompletedProcess([], 0, "", ""),
                 ],
-            ) as run, mock.patch.object(approvals, "post_review", return_value=0) as post, mock.patch.object(
+            ) as run, mock.patch.object(approvals, "post_review", return_value=(0, False)) as post, mock.patch.object(
                 approvals, "_notify"
             ) as notify:
                 self.assertEqual(approvals.main(["approve", "--pr", PR]), 0)
@@ -161,6 +161,18 @@ class ApprovalsCaoTests(unittest.TestCase):
             self.assertTrue(record["consumed"])
             self.assertEqual(run.call_args_list[0].args[0], ["gh", "pr", "view", PR, "--json", "headRefOid,state"])
 
+
+    def test_approve_restores_pending_draft_after_github_client_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            environment = self.env(control, state)
+            token = self.gate_with_draft(control, state)
+            head = subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": HEAD, "state": "OPEN"}), "")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                approvals.subprocess, "run", return_value=head
+            ), mock.patch.object(approvals, "post_review", return_value=(1, True)):
+                self.assertEqual(approvals.main(["approve", "--pr", PR]), 1)
+            record = json.loads((Path(control) / "review-authorizations.json").read_text(encoding="utf-8"))[token]
+            self.assertFalse(record["consumed"])
     def test_approve_terminates_when_direct_reviewer_is_removed(self) -> None:
         with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
             environment = self.env(control, state)

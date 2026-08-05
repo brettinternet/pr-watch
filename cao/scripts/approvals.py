@@ -21,6 +21,7 @@ from review_safety import (
     direct_reviewer_requested,
     publication_environment,
     requested_reviewers_endpoint,
+    restore_authorization_after_rejected_publication,
     review_digest,
     safety_lock,
     terminate_gate,
@@ -168,7 +169,14 @@ def _approve(environment: dict[str, str], canonical: str) -> int:
     from review_safety import consume_authorization
 
     consume_authorization(fresh, canonical, direct_reviewer=direct_reviewer, env=environment)
-    result = post_review(canonical, review)
+    result, rejected = post_review(canonical, review)
+    if rejected:
+        try:
+            restore_authorization_after_rejected_publication(fresh, canonical, direct_reviewer=direct_reviewer, env=environment)
+        except SafetyError as exc:
+            print(f"Could not restore rejected review authorization: {exc}", file=sys.stderr)
+        else:
+            print("GitHub rejected the review; approval remains pending.", file=sys.stderr)
     if result:
         print(f"Could not publish review (exit {result})", file=sys.stderr)
         return result

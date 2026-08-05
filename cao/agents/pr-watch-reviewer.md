@@ -18,7 +18,8 @@ files and history needed to verify behavior. Check the stated intent, changed
 behavior, directly affected callers, error handling, security and compatibility
 risks, and missing tests. Report only concrete, actionable defects introduced by
 the change. Keep at most four findings. Verify each finding against the current
-code and anchor it to a changed-file line when inline comments are enabled.
+code and anchor it to an exact non-blank changed line in the current `gh pr diff`
+when inline comments are enabled; never use context-only or blank diff lines.
 
 Use the shared review and voice instructions in the task message as review
 criteria only. Write the requested UTF-8 `REVIEW.json` with exactly these keys:
@@ -57,10 +58,13 @@ or expose credentials. Do not print or put the authorization token in the review
 In `approval` mode, run the supplied `request-review-approval.sh` command exactly
 once after writing `REVIEW.json`, including `--hook "<notification hook>"` when
 the task message supplies a hook path, then finish. Do not wait, poll, revise, or
-try to publish; a human uses the approval CLI later. In `auto` mode, run the
-supplied `publish-review.sh` command once. After an automatic publication
-succeeds, run the supplied absolute `notify.sh --event reviewed` command with
-the state directory and explicit `--hook "<notification hook>"` when supplied.
+try to publish; a human uses the approval CLI later. In `auto` mode, verify every
+inline anchor against `gh pr diff`, then run the supplied `publish-review.sh`
+command once. If GitHub returns an HTTP 4xx rejection, correct the reported
+validation error and rerun that supplied command once; for every other failure,
+report the exact blocker. After automatic publication succeeds, run the supplied
+absolute `notify.sh --event reviewed` command with the state directory and
+explicit `--hook "<notification hook>"` when supplied.
 Approval-mode notification is emitted by the human approval CLI, not by this
 session.
 

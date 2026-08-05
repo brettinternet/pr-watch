@@ -255,6 +255,56 @@ class ReviewSafetyCaoTests(unittest.TestCase):
             with self.assertRaises(review_safety.SafetyError):
                 review_safety.read_authorization(token, env=environment)
 
+    def test_publish_restores_token_after_github_client_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            environment = self.env(directory, PR_WATCH_REPOSITORY="acme/widgets")
+            token = self.gate(directory, post_mode="auto", head=HEAD)
+            draft = Path(directory) / "review.json"
+            draft.write_text(json.dumps(REVIEW), encoding="utf-8")
+            head = subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": HEAD, "state": "OPEN"}), "")
+            rejected = subprocess.CompletedProcess([], 1, "", "gh: Unprocessable Entity (HTTP 422)\n")
+            posted = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                review_safety.time, "time", return_value=101
+            ), mock.patch.object(
+                publish_review.subprocess, "run", side_effect=[head, rejected, head, posted]
+            ):
+                self.assertEqual(publish_review.main(["--authorization", token, "--pr", PR, "--review-file", str(draft)]), 1)
+                self.assertFalse(review_safety.read_authorization(token, env=environment)["consumed"])
+                self.assertEqual(publish_review.main(["--authorization", token, "--pr", PR, "--review-file", str(draft)]), 0)
+            with self.assertRaises(review_safety.SafetyError):
+                review_safety.read_authorization(token, env=environment)
+
+    def test_publish_keeps_token_consumed_after_ambiguous_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            environment = self.env(directory, PR_WATCH_REPOSITORY="acme/widgets")
+            token = self.gate(directory, post_mode="auto", head=HEAD)
+            draft = Path(directory) / "review.json"
+            draft.write_text(json.dumps(REVIEW), encoding="utf-8")
+            head = subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": HEAD, "state": "OPEN"}), "")
+            failed = subprocess.CompletedProcess([], 1, "", "gh: internal server error (HTTP 500)\n")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                review_safety.time, "time", return_value=101
+            ), mock.patch.object(publish_review.subprocess, "run", side_effect=[head, failed]):
+                self.assertEqual(publish_review.main(["--authorization", token, "--pr", PR, "--review-file", str(draft)]), 1)
+            with self.assertRaises(review_safety.SafetyError):
+                review_safety.read_authorization(token, env=environment)
+
+    def test_publish_keeps_token_consumed_after_success_with_http_status_text(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            environment = self.env(directory, PR_WATCH_REPOSITORY="acme/widgets")
+            token = self.gate(directory, post_mode="auto", head=HEAD)
+            draft = Path(directory) / "review.json"
+            draft.write_text(json.dumps(REVIEW), encoding="utf-8")
+            head = subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": HEAD, "state": "OPEN"}), "")
+            posted = subprocess.CompletedProcess([], 0, "", "warning mentions HTTP 422\n")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                review_safety.time, "time", return_value=101
+            ), mock.patch.object(publish_review.subprocess, "run", side_effect=[head, posted]):
+                self.assertEqual(publish_review.main(["--authorization", token, "--pr", PR, "--review-file", str(draft)]), 0)
+            with self.assertRaises(review_safety.SafetyError):
+                review_safety.read_authorization(token, env=environment)
+
     def test_publish_rejects_approval_gate_and_requires_local_cli(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             environment = self.env(directory, PR_WATCH_REPOSITORY="acme/widgets")

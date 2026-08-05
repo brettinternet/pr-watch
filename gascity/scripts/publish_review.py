@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ from review_safety import (
     direct_reviewer_requested,
     read_authorization,
     requested_reviewers_endpoint,
+    restore_authorization_after_rejected_publication,
     review_digest,
     stamp_session_link,
     terminate_gate,
@@ -77,6 +79,26 @@ def _reviews_endpoint(canonical: str) -> str:
     repository, number = path.split("/pull/", 1)
     return f"repos/{repository}/pulls/{number}/reviews"
 
+def post_review(canonical: str, review: dict) -> tuple[int, bool]:
+    """Post one already-canonical review and identify definite client rejections."""
+    try:
+        result = subprocess.run(
+            ["gh", "api", "--method", "POST", _reviews_endpoint(canonical), "--input", "-"],
+            input=json.dumps(review, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1, False
+    if result.stdout:
+        print(result.stdout, end="")
+    if result.stderr:
+        print(result.stderr, file=sys.stderr, end="")
+    return result.returncode, bool(result.returncode and re.search(r"\bHTTP 4\d\d\b", result.stderr or ""))
+
 
 def _first_human_reply(value: object, thread_id: str, initial_message_id: str) -> str | None:
     if not isinstance(value, dict) or value.get("thread_id") != thread_id or not isinstance(value.get("messages"), list): return None
@@ -91,7 +113,7 @@ def _first_human_reply(value: object, thread_id: str, initial_message_id: str) -
     return None
 
 
-def _stored_mail_review(token: str, canonical: str, record: dict, supplied_head: str, direct_reviewer: str) -> dict:
+def _stored_mail_review(token: str, canonical: str, record: dict, supplied_head: str, direct_reviewer: str) -> tuple[dict, str]:
     current_head, state = _head_and_state(canonical)
     if state != "OPEN":
         terminate_gate(token, reason=f"pr-{state.lower()}")
@@ -115,7 +137,7 @@ def _stored_mail_review(token: str, canonical: str, record: dict, supplied_head:
         raise SafetyError("The human declined this review draft; publication is closed")
     fresh = activate_gate_authorization(token, canonical, head_oid=current_head, review=review, thread_id=thread_id, direct_reviewer=direct_reviewer)
     consume_authorization(fresh, canonical, direct_reviewer=direct_reviewer)
-    return review
+    return review, fresh
 
 
 def main(argv: list[str]) -> int:
@@ -131,7 +153,7 @@ def main(argv: list[str]) -> int:
             if not direct_reviewer_requested(probe.stdout, direct_reviewer): raise SafetyError("Direct review request was removed before publication")
         if record.get("post_mode") == "mail":
             if review_file: raise SafetyError("Mail-approved publication uses only its stored review")
-            review = _stored_mail_review(token, canonical, record, supplied_head, direct_reviewer)
+            review, publication_token = _stored_mail_review(token, canonical, record, supplied_head, direct_reviewer)
         elif record.get("post_mode") == "auto":
             if not review_file: raise SafetyError("Automatic publication requires --review-file")
             review = _review_from_file(review_file)
@@ -141,17 +163,21 @@ def main(argv: list[str]) -> int:
             if not authorized_head or authorized_head != current_head or review["commit_id"] != current_head or (supplied_head and supplied_head != current_head):
                 raise SafetyError("Review is stale: authorization, draft, and GitHub head must match")
             consume_authorization(token, canonical, direct_reviewer=direct_reviewer)
+            publication_token = token
         else:
             raise SafetyError("Review authorization has an unsupported post mode")
     except SafetyError as exc:
         print(str(exc), file=sys.stderr)
         return SAFETY_EXIT_CODE
-    try:
-        result = subprocess.run(["gh", "api", "--method", "POST", _reviews_endpoint(canonical), "--input", "-"], input=json.dumps(review, ensure_ascii=False, sort_keys=True, separators=(",", ":")), text=True, check=False)
-    except OSError as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-    return result.returncode
+    result, rejected = post_review(canonical, review)
+    if rejected:
+        try:
+            restore_authorization_after_rejected_publication(publication_token, canonical, direct_reviewer=direct_reviewer)
+        except SafetyError as exc:
+            print(f"Could not restore rejected review authorization: {exc}", file=sys.stderr)
+        else:
+            print("GitHub rejected the review; authorization remains available for a corrected retry.", file=sys.stderr)
+    return result
 
 
 if __name__ == "__main__": raise SystemExit(main(sys.argv[1:]))

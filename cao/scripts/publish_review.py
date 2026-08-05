@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ from review_safety import (
     direct_reviewer_requested,
     read_authorization,
     requested_reviewers_endpoint,
+    restore_authorization_after_rejected_publication,
 )
 
 USAGE = "Usage: scripts/publish-review.sh --authorization TOKEN --pr URL [--head-oid SHA] [--direct-reviewer LOGIN] --review-file PATH"
@@ -90,19 +92,25 @@ def _reviews_endpoint(canonical: str) -> str:
     return f"repos/{repository}/pulls/{number}/reviews"
 
 
-def post_review(canonical: str, review: dict) -> int:
-    """Post one already-canonical review payload to GitHub."""
+def post_review(canonical: str, review: dict) -> tuple[int, bool]:
+    """Post one already-canonical review and identify definite client rejections."""
     try:
         result = subprocess.run(
             ["gh", "api", "--method", "POST", _reviews_endpoint(canonical), "--input", "-"],
             input=json.dumps(review, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             check=False,
         )
     except OSError as exc:
         print(str(exc), file=sys.stderr)
-        return 1
-    return result.returncode
+        return 1, False
+    if result.stdout:
+        print(result.stdout, end="")
+    if result.stderr:
+        print(result.stderr, file=sys.stderr, end="")
+    return result.returncode, bool(result.returncode and re.search(r"\bHTTP 4\d\d\b", result.stderr or ""))
 
 
 def main(argv: list[str]) -> int:
@@ -141,7 +149,15 @@ def main(argv: list[str]) -> int:
     except SafetyError as exc:
         print(str(exc), file=sys.stderr)
         return SAFETY_EXIT_CODE
-    return post_review(canonical, review)
+    result, rejected = post_review(canonical, review)
+    if rejected:
+        try:
+            restore_authorization_after_rejected_publication(token, canonical, direct_reviewer=direct_reviewer)
+        except SafetyError as exc:
+            print(f"Could not restore rejected review authorization: {exc}", file=sys.stderr)
+        else:
+            print("GitHub rejected the review; authorization remains available for a corrected retry.", file=sys.stderr)
+    return result
 
 
 if __name__ == "__main__":

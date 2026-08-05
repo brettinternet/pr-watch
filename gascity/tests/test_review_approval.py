@@ -62,6 +62,24 @@ class ReviewApprovalTests(unittest.TestCase):
             self.assertEqual(run.call_args_list[-1].args[0], ["gh", "api", "--method", "POST", "repos/acme/widgets/pulls/7/reviews", "--input", "-"])
             self.assertEqual(json.loads(run.call_args_list[-1].kwargs["input"]), review_safety.canonical_review(REVIEW))
 
+    def test_mail_publication_restores_approved_draft_after_github_client_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as city:
+            environment = self.environment(city)
+            token = self.gate(city)
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(request_review_approval.subprocess, "run", return_value=self.send_result()):
+                request_review_approval.send_request(PR, HEAD, REVIEW, token=token)
+            head = subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": HEAD, "state": "OPEN"}), "")
+            rejected = subprocess.CompletedProcess([], 1, "", "gh: Unprocessable Entity (HTTP 422)\n")
+            posted = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                publish_review.subprocess, "run", side_effect=[head, self.approved_thread(), rejected, head, self.approved_thread(), posted]
+            ):
+                self.assertEqual(publish_review.main(["--authorization", token, "--pr", PR]), 1)
+                self.assertFalse(review_safety.gate_record(token, env=environment)["consumed"])
+                self.assertEqual(publish_review.main(["--authorization", token, "--pr", PR]), 0)
+            with self.assertRaises(review_safety.SafetyError):
+                review_safety.gate_record(token, env=environment)
+
     def test_mail_publication_rejects_tampered_comment_digest(self) -> None:
         with tempfile.TemporaryDirectory() as city:
             environment = self.environment(city)
