@@ -70,6 +70,24 @@ class CaoEnvironmentTests(unittest.TestCase):
     def test_opencode_maps_to_cao_provider(self) -> None:
         self.assertEqual(cao_env.map_provider("opencode"), "opencode_cli")
 
+    def test_work_session_name_identifies_pr_and_revision(self) -> None:
+        self.assertEqual(
+            cao_env.work_session_name(
+                "review", "https://github.com/acme/widgets/pull/7", "a1b2c3d4e5f6g7h8"
+            ),
+            "review-acme-widgets-7-a1b2c3d4e5f6",
+        )
+        self.assertEqual(
+            cao_env.work_session_name(
+                "babysit", "https://github.com/acme/widgets/pull/7", ""
+            ),
+            "babysit-acme-widgets-7",
+        )
+        self.assertNotEqual(
+            cao_env.work_session_name("review", "https://github.com/acme/widgets/pull/7", "!!!!"),
+            cao_env.work_session_name("review", "https://github.com/acme/widgets/pull/7", ""),
+        )
+
 
     def test_cao_command_injects_project_home_and_preserves_kwargs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

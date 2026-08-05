@@ -93,11 +93,13 @@ class DispatchCaoTests(unittest.TestCase):
 
             command = launch.call_args.args[0]
             self.assertEqual(
-                command[:11],
+                command[:13],
                 [
                     "launch",
                     "--agents",
                     "pr-watch-reviewer",
+                    "--session-name",
+                    "review-acme-widgets-7-head-seven",
                     "--provider",
                     "mock_cli",
                     "--headless",
@@ -108,7 +110,7 @@ class DispatchCaoTests(unittest.TestCase):
                     "--working-directory",
                 ],
             )
-            self.assertEqual(command[11], str(fixture_root / ".work" / "acme-widgets-7"))
+            self.assertEqual(command[13], str(fixture_root / ".work" / "acme-widgets-7"))
             message = command[-1]
             self.assertIn("PR URL: https://github.com/acme/widgets/pull/7", message)
             self.assertIn("Head OID: head-seven", message)
@@ -227,11 +229,13 @@ class DispatchCaoTests(unittest.TestCase):
                 )
             command = launch.call_args.args[0]
             self.assertEqual(
-                command[0:11],
+                command[0:13],
                 [
                     "launch",
                     "--agents",
                     "pr-watch-babysitter",
+                    "--session-name",
+                    "babysit-acme-widgets-7-head-seven",
                     "--provider",
                     "claude_code",
                     "--headless",
@@ -242,7 +246,7 @@ class DispatchCaoTests(unittest.TestCase):
                     "--working-directory",
                 ],
             )
-            self.assertEqual(command[11], str(fixture_root / ".work" / "acme-widgets-7"))
+            self.assertEqual(command[13], str(fixture_root / ".work" / "acme-widgets-7"))
             self.assertIn("Reviewer: octocat", command[-1])
             self.assertIn("babysit instructions", command[-1])
             self.assertIn(str(fixture_root / "scripts" / "notify.sh"), command[-1])

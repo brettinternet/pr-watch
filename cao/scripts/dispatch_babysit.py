@@ -11,7 +11,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name, resolve_notification_hook
+from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name, resolve_notification_hook, work_session_name
 from session_failures import failure_dir
 from dispatch_review import append_jsonl, emit_event, fail, json_compact
 from instruction_policy import (
@@ -200,6 +200,8 @@ def main(argv: list[str]) -> int:
         "launch",
         "--agents",
         "pr-watch-babysitter",
+        "--session-name",
+        work_session_name("babysit", pr_url, head_oid),
         "--provider",
         cao_provider,
         "--headless",

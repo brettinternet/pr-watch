@@ -144,6 +144,8 @@ task cao:state:clear
 
 `sessions:reap` removes completed PR Watch reviewer and babysitter sessions only. `shutdown` applies to the project-local CAO home, not another project's CAO data. An emergency clear does not restart the server or any watcher.
 
+New sessions are named by work type, repository, pull request, and initial revision, for example `review-acme-widgets-7-a1b2c3d4e5f6` or `babysit-acme-widgets-7-a1b2c3d4e5f6`.
+
 ## Configuration and notifications
 
 [`example.env`](example.env) is the complete CAO configuration reference. Keep credentials and `cao/.env` untracked.

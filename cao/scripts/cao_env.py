@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -46,6 +48,18 @@ def map_provider(name: str) -> str:
     except KeyError as exc:
         supported = ", ".join(PROVIDER_MAP)
         raise ValueError(f"Unsupported provider {name!r}; expected one of: {supported}") from exc
+
+
+def work_session_name(work_type: str, pr_url: str, head_oid: str) -> str:
+    """Build a readable, per-revision CAO session name for a canonical PR URL."""
+    repository, number = pr_url.removeprefix("https://github.com/").rsplit("/pull/", 1)
+    revision = re.sub(r"[^A-Za-z0-9_.-]+", "-", head_oid).strip("-")[:12]
+    if head_oid and not revision:
+        revision = hashlib.sha256(head_oid.encode()).hexdigest()[:12]
+    parts = [work_type, repository.replace("/", "-"), number]
+    if revision:
+        parts.append(revision)
+    return "-".join(parts)
 
 def resolve_notification_hook(
     explicit: str = "",
