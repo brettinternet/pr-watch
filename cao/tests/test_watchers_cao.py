@@ -115,12 +115,12 @@ class WatchersCaoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state:
             with mock.patch.dict(os.environ, {}, clear=True):
                 config = watch_review_requests.parse_args(
-                    ["--repo", "acme/widgets", "--search-query", "draft:false", "--state-dir", state]
+                    ["--repo", "acme/widgets", "--search-query", 'author:JaremAndersen draft:false label:"needs review"', "--state-dir", state]
                 )
             assert config is not None
             watcher = watch_review_requests.ReviewRequestWatcher(config)
             args = watcher.search_args()
-            self.assertEqual(args[-2:], ["--", "draft:false"])
+            self.assertEqual(args[-4:], ["--", "author:JaremAndersen", "draft:false", "label:needs review"])
             self.assertEqual(watcher.identity_key("https://github.com/acme/widgets/pull/7", "head-seven").count("\t"), 2)
             watcher.state_file.write_text(
                 watcher.identity_key("https://github.com/acme/widgets/pull/7", "head-seven") + "\n",

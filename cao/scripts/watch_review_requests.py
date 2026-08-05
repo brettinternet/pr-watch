@@ -7,6 +7,7 @@ import json
 import os
 import random
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -340,9 +341,9 @@ class ReviewRequestWatcher(PollingWatcher):
             args += ["--owner", self.user]
         query_parts = blocklist_qualifiers(cast(dict[str, list[str]], self.config.get("blocklists", {})))
         if self.config["search_query"]:
-            query_parts.append(str(self.config["search_query"]))
+            query_parts.extend(shlex.split(str(self.config["search_query"])))
         if query_parts:
-            args += ["--", " ".join(query_parts)]
+            args += ["--", *query_parts]
         return args
 
     def direct_reviewer_login(self) -> tuple[bool, str, str]:
