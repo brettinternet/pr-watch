@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import reap_sessions  # noqa: E402
+
+
+REVIEWER = "pr-watch-reviewer"
+
+
+def terminal(terminal_id: str, status: str, profile: str = REVIEWER) -> dict[str, object]:
+    return {"id": terminal_id, "status": status, "agent_profile": profile}
+
+
+class ReapSessionsTests(unittest.TestCase):
+    """Disposition rules for each observable CAO terminal state."""
+
+    def setUp(self) -> None:
+        self._temporary = tempfile.TemporaryDirectory()
+        control = Path(self._temporary.name) / "control"
+        control.mkdir(parents=True)
+        patcher = mock.patch.object(reap_sessions, "control_dir", lambda: control)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self._temporary.cleanup)
+        self.control = control
+        self.deleted: list[str] = []
+
+    def run_reaper(
+        self,
+        terminals: list[dict[str, object]],
+        *,
+        digests: dict[str, str] | None = None,
+        tmux: set[str] | None = None,
+        argv: list[str] | None = None,
+    ) -> tuple[int, str]:
+        digests = digests or {}
+        pairs = [("cao-session", item) for item in terminals]
+
+        def fake_delete(path: str) -> bool:
+            self.deleted.append(path)
+            return True
+
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(reap_sessions, "pr_watch_terminals", lambda: iter(pairs)),
+            mock.patch.object(reap_sessions, "api_delete", fake_delete),
+            mock.patch.object(
+                reap_sessions, "output_digest", lambda tid: digests.get(tid, "stable")
+            ),
+            mock.patch.object(
+                reap_sessions, "live_tmux_sessions", lambda: tmux if tmux is not None else set()
+            ),
+            contextlib.redirect_stdout(stdout),
+        ):
+            code = reap_sessions.main(argv or [])
+        return code, stdout.getvalue()
+
+    def stalls(self) -> dict[str, dict[str, object]]:
+        return json.loads((self.control / "session-activity.json").read_text(encoding="utf-8"))
+
+    def test_completed_and_error_are_reaped(self) -> None:
+        code, output = self.run_reaper(
+            [terminal("aaaaaaaa", "completed"), terminal("bbbbbbbb", "error")]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.deleted), 2)
+        self.assertIn("reaping", output)
+
+    def test_waiting_user_answer_is_reported_never_reaped(self) -> None:
+        """A blocked agent is the one state a reaper must not kill."""
+        code, output = self.run_reaper([terminal("cccccccc", "waiting_user_answer")])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.deleted, [])
+        self.assertIn("blocked", output)
+
+    def test_processing_survives_until_output_goes_stale(self) -> None:
+        """A changing output buffer means the agent is working, not hung."""
+        working = [terminal("dddddddd", "processing")]
+        self.run_reaper(working, digests={"dddddddd": "first"})
+        self.assertEqual(self.deleted, [])
+        self.assertIn("dddddddd", self.stalls())
+
+        # Output moved: the stall clock must restart rather than accumulate.
+        self.run_reaper(working, digests={"dddddddd": "second"})
+        self.assertEqual(self.deleted, [])
+        self.assertEqual(self.stalls()["dddddddd"].get("digest"), "second")
+
+    def test_unchanged_output_past_threshold_is_reaped(self) -> None:
+        record = {"dddddddd": {"digest": "frozen", "since": 0.0}}
+        (self.control / "session-activity.json").write_text(json.dumps(record), encoding="utf-8")
+        code, output = self.run_reaper(
+            [terminal("dddddddd", "processing")],
+            digests={"dddddddd": "frozen"},
+            argv=["--stall-seconds", "60"],
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("stalled", output)
+        self.assertEqual(len(self.deleted), 1)
+
+    def test_orphaned_session_without_tmux_is_reaped(self) -> None:
+        code, output = self.run_reaper(
+            [terminal("eeeeeeee", "processing")], tmux={"some-other-session"}
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("orphaned", output)
+        self.assertEqual(len(self.deleted), 1)
+
+    def test_tmux_unavailable_does_not_orphan_everything(self) -> None:
+        """An empty tmux listing is ambiguous, so orphan reaping must be skipped."""
+        code, _ = self.run_reaper([terminal("ffffffff", "processing")], tmux=set())
+        self.assertEqual(code, 0)
+        self.assertEqual(self.deleted, [])
+
+    def test_dry_run_reaps_nothing(self) -> None:
+        code, output = self.run_reaper(
+            [terminal("aaaaaaaa", "completed")], argv=["--dry-run"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.deleted, [])
+        self.assertIn("reaping", output)
+        self.assertFalse((self.control / "session-activity.json").exists())
+
+    def test_departed_terminals_are_pruned_from_stall_state(self) -> None:
+        record = {"deadbeef": {"digest": "x", "since": 0.0}}
+        (self.control / "session-activity.json").write_text(json.dumps(record), encoding="utf-8")
+        self.run_reaper([terminal("aaaaaaaa", "completed")])
+        self.assertNotIn("deadbeef", self.stalls())
+
+    def test_non_pr_watch_profiles_are_never_examined(self) -> None:
+        """`pr_watch_terminals` filters by profile; unrelated sessions stay untouched."""
+        payload = [
+            {"id": "11111111", "agent_profile": "code_supervisor"},
+        ]
+        with (
+            mock.patch.object(reap_sessions, "api_get") as api_get,
+            mock.patch.dict(os.environ, {}, clear=True),
+        ):
+            api_get.side_effect = lambda path: (
+                [{"name": "cao-other"}]
+                if path == "/sessions"
+                else payload
+                if path.endswith("/terminals")
+                else payload[0]
+            )
+            self.assertEqual(list(reap_sessions.pr_watch_terminals()), [])
+
+    def test_rejects_non_positive_stall_seconds(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(reap_sessions.main(["--stall-seconds", "0"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
