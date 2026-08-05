@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from cao_env import cao_root, default_state_dir, resolve_notification_hook
+from cao_env import cao_root, default_state_dir, resolve_notification_hook, resolve_notification_methods
 from publish_review import _head_and_state, post_review
 from request_review_approval import _render_review
 from review_safety import (
@@ -76,6 +76,7 @@ def _notify(
     event: str,
     canonical: str,
     head_oid: str,
+    methods: str = "",
     hook: str = "",
 ) -> None:
     command = [
@@ -92,8 +93,12 @@ def _notify(
     explicit_hook = "" if hook.strip() == "none" else hook
     try:
         selected_hook = resolve_notification_hook(explicit_hook, env=environment, root=cao_root())
+        notification_environment = {**environment, "PR_WATCH_HOOK": selected_hook}
+        selected_methods = ",".join(resolve_notification_methods(methods, env=notification_environment, root=cao_root()))
     except ValueError:
         return
+    if selected_methods:
+        command.extend(["--methods", selected_methods])
     if selected_hook:
         command.extend(["--hook", selected_hook])
     try:
@@ -185,6 +190,7 @@ def _approve(environment: dict[str, str], canonical: str) -> int:
         event="reviewed",
         canonical=canonical,
         head_oid=current_head,
+        methods=str(record.get("notification_methods", "")),
         hook=str(record.get("notification_hook", "")),
     )
     print(f"Approved and published review for {canonical}")

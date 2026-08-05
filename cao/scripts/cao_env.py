@@ -61,22 +61,18 @@ def work_session_name(work_type: str, pr_url: str, head_oid: str) -> str:
         parts.append(revision)
     return "-".join(parts)
 
+SUPPORTED_NOTIFICATION_METHODS = frozenset({"hook", "pushover", "macos"})
+
+
 def resolve_notification_hook(
     explicit: str = "",
     *,
     env: Mapping[str, str] | None = None,
     root: Path | None = None,
 ) -> str:
-    """Resolve an executable hook, failing closed for partial Pushover config."""
+    """Resolve an explicit custom notification hook."""
     values = os.environ if env is None else env
     hook = str(explicit or values.get("PR_WATCH_HOOK", "")).strip()
-    if not hook:
-        token = values.get("PUSHOVER_TOKEN", "").strip()
-        user_key = values.get("PUSHOVER_USER_KEY", "").strip()
-        if token or user_key:
-            if not token or not user_key:
-                raise ValueError("Set both PUSHOVER_TOKEN and PUSHOVER_USER_KEY to enable Pushover notifications.")
-            hook = str((root or cao_root()) / "scripts" / "pushover-hook.sh")
     if not hook:
         return ""
     path = Path(hook).expanduser()
@@ -85,6 +81,40 @@ def resolve_notification_hook(
     if not path.is_file() or not os.access(path, os.X_OK):
         raise ValueError(f"Notification hook is not executable: {path}")
     return str(path)
+
+
+def resolve_notification_methods(
+    explicit: str = "",
+    *,
+    env: Mapping[str, str] | None = None,
+    root: Path | None = None,
+) -> tuple[str, ...]:
+    """Resolve configured notification methods and validate their prerequisites."""
+    values = os.environ if env is None else env
+    configured = str(explicit or values.get("PR_WATCH_NOTIFICATION_METHODS", "")).strip()
+    if configured:
+        methods = tuple(part.strip() for part in configured.split(",") if part.strip())
+        if not methods or len(set(methods)) != len(methods):
+            raise ValueError("PR_WATCH_NOTIFICATION_METHODS must list unique non-empty methods.")
+    else:
+        if str(values.get("PR_WATCH_HOOK", "")).strip():
+            methods = ("hook",)
+        elif str(values.get("PUSHOVER_TOKEN", "")).strip() or str(values.get("PUSHOVER_USER_KEY", "")).strip():
+            methods = ("pushover",)
+        else:
+            methods = ()
+    unknown = sorted(set(methods) - SUPPORTED_NOTIFICATION_METHODS)
+    if unknown:
+        raise ValueError(f"Unsupported notification method: {', '.join(unknown)}")
+    if "hook" in methods:
+        if not resolve_notification_hook(env=values, root=root):
+            raise ValueError("PR_WATCH_NOTIFICATION_METHODS=hook requires PR_WATCH_HOOK.")
+    if "pushover" in methods:
+        token = str(values.get("PUSHOVER_TOKEN", "")).strip()
+        user_key = str(values.get("PUSHOVER_USER_KEY", "")).strip()
+        if not token or not user_key:
+            raise ValueError("Set both PUSHOVER_TOKEN and PUSHOVER_USER_KEY to enable Pushover notifications.")
+    return methods
 
 
 def cao_command(args: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:

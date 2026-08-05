@@ -7,18 +7,20 @@ All durable evidence remains local to this CAO implementation.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import shutil
 import subprocess
+import shlex
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from string import Template
 from typing import Any
 
-from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name, resolve_notification_hook, work_session_name
+from cao_env import cao_command, cao_root, control_dir, default_state_dir, map_provider, parse_session_name, resolve_notification_hook, resolve_notification_methods, work_session_name
 from session_failures import failure_dir
 from instruction_policy import (
     DEFAULT_VOICE_INSTRUCTIONS_FILE,
@@ -47,16 +49,15 @@ Direct reviewer: $direct_reviewer
 Post mode: $post_mode
 Inline comments: $inline_comments
 Authorization token: $authorization
-Notification hook: $notification_hook
+Notification methods: $notification_methods
 State directory: $state_dir
 Review file: $review_file
 
 Instructions:
 $instructions
-Use only these publication commands:
-- automatic mode: $publish_script --authorization "$authorization" --pr "$pr_url" --head-oid "$head_oid" --direct-reviewer "$direct_reviewer_arg" --review-file "$review_file"
-- approval mode: $approval_script --authorization "$authorization" --pr "$pr_url" --head-oid "$head_oid" --direct-reviewer "$direct_reviewer_arg" --review-file "$review_file"$hook_arg
-After automatic publication, notify with: $notify_script --event reviewed --pr "$pr_url" --head-oid "$head_oid" --state-dir "$state_dir"$hook_arg
+- automatic mode: $publish_script_arg --authorization "$authorization" --pr "$pr_url" --head-oid "$head_oid" --direct-reviewer "$direct_reviewer_arg" --review-file $review_file_arg
+- approval mode: $approval_script_arg --authorization "$authorization" --pr "$pr_url" --head-oid "$head_oid" --direct-reviewer "$direct_reviewer_arg" --review-file $review_file_arg$method_arg$hook_arg
+After automatic publication, notify with: $notify_script_arg --event reviewed --pr "$pr_url" --head-oid "$head_oid" --state-dir $state_dir_arg$method_arg$hook_arg
 The approval request is sent exactly once; do not wait or poll after requesting it.
 """
 )
@@ -218,9 +219,16 @@ def emit_event(event_name: str, pr_url: str, payload: str) -> None:
 
 
 def append_jsonl(path: Path, record: dict[str, Any]) -> None:
-    with path.open("a", encoding="utf-8") as stream:
-        stream.write(json_compact(record))
-        stream.write("\n")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    with lock_path.open("a+", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json_compact(record))
+                stream.write("\n")
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def failed_record(
@@ -270,6 +278,8 @@ def main(argv: list[str]) -> int:
 
     try:
         hook = resolve_notification_hook(str(values["hook"]), env=os.environ, root=cao_root())
+        notification_environment = {**os.environ, "PR_WATCH_HOOK": hook}
+        notification_methods = ",".join(resolve_notification_methods(env=notification_environment, root=cao_root()))
     except ValueError as error:
         return fail(str(error))
 
@@ -332,6 +342,7 @@ def main(argv: list[str]) -> int:
         post_mode=post_mode,
         inline_comments=str(values["inline_comments"]),
         notification_hook=hook,
+        notification_methods=notification_methods,
     )
     safety_environment["PR_WATCH_REPOSITORY"] = str(values["repository"])
     safety_environment["PR_WATCH_ORGANIZATION"] = str(values["organization"])
@@ -354,7 +365,10 @@ def main(argv: list[str]) -> int:
     workdir.mkdir(parents=True, exist_ok=True)
     review_file = workdir / "REVIEW.json"
     notification_hook = hook or "none"
-    hook_arg = f' --hook "{hook}"' if hook else ""
+    hook_arg = f" --hook {shlex.quote(hook)}" if hook else ""
+    method_arg = f' --methods "{notification_methods}"' if notification_methods else ""
+    state_dir_arg = shlex.quote(str(state_dir))
+    review_file_arg = shlex.quote(str(review_file))
     message = REVIEW_MESSAGE_TEMPLATE.substitute(
         pr_url=pr_url,
         head_oid=head_oid,
@@ -364,12 +378,16 @@ def main(argv: list[str]) -> int:
         inline_comments=str(values["inline_comments"]),
         authorization=review_authorization,
         notification_hook=notification_hook,
+        notification_methods=notification_methods or "none",
         state_dir=str(state_dir),
         review_file=str(review_file),
+        review_file_arg=review_file_arg,
         instructions=instructions,
-        publish_script=str(cao_root() / "scripts" / "publish-review.sh"),
-        approval_script=str(cao_root() / "scripts" / "request-review-approval.sh"),
-        notify_script=str(cao_root() / "scripts" / "notify.sh"),
+        publish_script_arg=shlex.quote(str(cao_root() / "scripts" / "publish-review.sh")),
+        approval_script_arg=shlex.quote(str(cao_root() / "scripts" / "request-review-approval.sh")),
+        notify_script_arg=shlex.quote(str(cao_root() / "scripts" / "notify.sh")),
+        state_dir_arg=state_dir_arg,
+        method_arg=method_arg,
         hook_arg=hook_arg,
     )
     launch_command = [
@@ -413,16 +431,21 @@ def main(argv: list[str]) -> int:
         "authorization_digest": hashlib.sha256(review_authorization.encode()).hexdigest(),
         "state_dir": str(state_dir),
         "notification_hook": hook,
+        "notification_methods": notification_methods,
     }
     append_jsonl(state_dir / "dispatches.jsonl", record)
+    append_jsonl(control_dir() / "session-dispatches.jsonl", record)
     append_jsonl(state_dir / "events.jsonl", record)
     emit_event("review.dispatched", pr_url, json_compact(record))
 
     notify = str(cao_root() / "scripts" / "notify.sh")
     notify_env = os.environ.copy()
     notify_env["PR_WATCH_HOOK"] = hook
+    notify_env["PR_WATCH_NOTIFICATION_METHODS"] = notification_methods
     notify_env["PR_WATCH_STATE_DIR"] = str(state_dir)
     notify_command = [notify, "--event", "dispatched", "--pr", pr_url, "--head-oid", head_oid, "--state-dir", str(state_dir)]
+    if notification_methods:
+        notify_command.extend(["--methods", notification_methods])
     if hook:
         notify_command.extend(["--hook", hook])
     try:

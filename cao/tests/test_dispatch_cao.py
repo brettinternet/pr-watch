@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import shlex
 import json
 import os
 import subprocess
@@ -57,7 +58,8 @@ class DispatchCaoTests(unittest.TestCase):
                 },
                 clear=True,
             ), mock.patch.object(dispatch_review, "cao_root", return_value=fixture_root), mock.patch.object(
-                dispatch_review, "compose_instructions", return_value="review instructions"
+                dispatch_review, "control_dir", return_value=fixture_root / "control"
+            ), mock.patch.object(dispatch_review, "compose_instructions", return_value="review instructions"
             ), mock.patch.object(
                 dispatch_review,
                 "reserve_dispatch_and_issue_authorization",
@@ -129,6 +131,8 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertEqual(record["direct_reviewer"], "brett")
             self.assertEqual(record["state_dir"], str(Path(state).resolve()))
             self.assertEqual(record["authorization_digest"], hashlib.sha256(b"authorization-token").hexdigest())
+            indexed = json.loads((fixture_root / "control" / "session-dispatches.jsonl").read_text(encoding="utf-8"))
+            self.assertEqual(indexed["session_name"], "review-session")
             self.assertTrue(authorize.call_args.kwargs["inline_comments"])
             notify.assert_called_once()
 
@@ -154,13 +158,9 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertEqual(records[-1]["error"], "launch failed")
             self.assertFalse((Path(state) / "dispatches.jsonl").exists())
 
-    def test_review_message_forwards_pushover_hook_to_approval_and_notify(self) -> None:
+    def test_review_message_forwards_pushover_method_to_approval_and_notify(self) -> None:
         with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
             fixture_root = Path(fixture)
-            hook = fixture_root / "scripts" / "pushover-hook.sh"
-            hook.parent.mkdir()
-            hook.write_text("#!/bin/sh\n", encoding="utf-8")
-            hook.chmod(0o755)
             environment = {
                 "PR_WATCH_REPOSITORY": "acme/widgets",
                 "PUSHOVER_TOKEN": "token",
@@ -195,8 +195,7 @@ class DispatchCaoTests(unittest.TestCase):
                     0,
                 )
             message = launch.call_args.args[0][-1]
-            hook_arg = f'--hook "{hook}"'
-            self.assertIn(hook_arg, message)
+            self.assertIn('--methods "pushover"', message)
             self.assertIn("request-review-approval.sh", message)
             self.assertIn("notify.sh --event reviewed", message)
 
@@ -249,16 +248,19 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertEqual(command[13], str(fixture_root / ".work" / "acme-widgets-7"))
             self.assertIn("Reviewer: octocat", command[-1])
             self.assertIn("babysit instructions", command[-1])
+            self.assertIn("--event babysit-ready", command[-1])
+            self.assertIn("--event babysit-blocked", command[-1])
+            self.assertNotIn("babysit-ready|babysit-blocked", command[-1])
             self.assertIn(str(fixture_root / "scripts" / "notify.sh"), command[-1])
             record = json.loads((Path(state) / "dispatches.jsonl").read_text(encoding="utf-8"))
             self.assertEqual(record["session_name"], "babysit-session")
     def test_babysit_message_forwards_explicit_hook_to_final_notify(self) -> None:
         with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
             fixture_root = Path(fixture)
-            hook = fixture_root / "hook.sh"
+            hook = fixture_root / 'hook"$(touch marker).sh'
             hook.write_text("#!/bin/sh\n", encoding="utf-8")
             hook.chmod(0o755)
-            with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+            with mock.patch.dict(os.environ, {"PR_WATCH_NOTIFICATION_METHODS": "hook"}, clear=True), mock.patch.object(
                 dispatch_babysit, "cao_root", return_value=fixture_root
             ), mock.patch.object(dispatch_babysit, "compose_instructions", return_value="instructions"), mock.patch.object(
                 dispatch_babysit,
@@ -283,7 +285,8 @@ class DispatchCaoTests(unittest.TestCase):
                     0,
                 )
             message = launch.call_args.args[0][-1]
-            self.assertIn(f'--hook "{hook}"', message)
+            self.assertIn(f"--hook {shlex.quote(str(hook))}", message)
+            self.assertIn('--methods "hook"', message)
 
     def test_babysit_watcher_and_dispatcher_share_policy_hash_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as inputs:
@@ -331,6 +334,7 @@ class DispatchCaoTests(unittest.TestCase):
                 post_mode="",
                 inline_comments="",
                 notification_hook=str(hook),
+                notification_methods="hook",
             )
             self.assertEqual(watcher.policy_hash, expected)
             with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
@@ -421,6 +425,7 @@ class DispatchCaoTests(unittest.TestCase):
                 post_mode="approval",
                 inline_comments="false",
                 notification_hook=str(hook),
+                notification_methods="hook",
             )
             self.assertEqual(watcher.policy_hash, expected)
             with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(

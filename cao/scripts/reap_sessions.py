@@ -28,6 +28,7 @@ terminal survives across polls; the reaper itself is stateless between runs.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -38,7 +39,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping
 from urllib import error, parse, request
 
-from cao_env import cao_root, control_dir
+from cao_env import cao_root, control_dir, default_state_dir
 from session_failures import load as load_failure
 from session_failures import prune as prune_failures
 from session_failures import remove as remove_failure
@@ -120,6 +121,134 @@ def save_stalls(state: Mapping[str, dict[str, Any]]) -> None:
     temporary.replace(path)
 
 
+def permission_alert_path() -> Path:
+    return control_dir() / "permission-alerts.json"
+
+
+def load_permission_alerts() -> dict[str, dict[str, Any]]:
+    try:
+        payload = json.loads(permission_alert_path().read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def save_permission_alerts(state: Mapping[str, dict[str, Any]]) -> None:
+    path = permission_alert_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+    temporary.replace(path)
+
+
+def notify_permission_request_once(terminal_id: str, session_name: str, record: Mapping[str, Any]) -> str:
+    """Send at most one notification for a blocked terminal transition."""
+    path = permission_alert_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    with lock_path.open("a+", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            alerts = load_permission_alerts()
+            if terminal_id in alerts:
+                return "already"
+            notification = notify_permission_request(record)
+            if notification:
+                alerts[terminal_id] = {"session_name": session_name}
+                save_permission_alerts(alerts)
+                return "notified"
+            return "unconfigured" if notification is None else "failed"
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def clear_permission_alert(terminal_id: str) -> None:
+    path = permission_alert_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    with lock_path.open("a+", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            alerts = load_permission_alerts()
+            if terminal_id in alerts:
+                alerts.pop(terminal_id)
+                save_permission_alerts(alerts)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def prune_permission_alerts(active_terminal_ids: set[str]) -> None:
+    path = permission_alert_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    with lock_path.open("a+", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            alerts = load_permission_alerts()
+            pruned = {terminal_id: record for terminal_id, record in alerts.items() if terminal_id in active_terminal_ids}
+            if pruned != alerts:
+                save_permission_alerts(pruned)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def dispatch_record(session_name: str) -> dict[str, Any] | None:
+    """Return the newest durable dispatch record for a CAO session."""
+    paths = [control_dir() / "session-dispatches.jsonl"]
+    paths.extend(default_state_dir(kind) / "dispatches.jsonl" for kind in ("review-requests", "owned-prs"))
+    for path in paths:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (FileNotFoundError, OSError):
+            continue
+        for line in reversed(lines):
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict) and record.get("session_name") == session_name:
+                return record
+    return None
+
+
+def notify_permission_request(record: Mapping[str, Any]) -> bool | None:
+    """Notify configured targets that a session needs an interactive answer."""
+    pr_url = record.get("pr_url")
+    if not isinstance(pr_url, str) or not pr_url:
+        return False
+    command = [
+        str(cao_root() / "scripts" / "notify.sh"),
+        "--event",
+        "permission-required",
+        "--pr",
+        pr_url,
+        "--head-oid",
+        str(record.get("head_oid", "")),
+        "--state-dir",
+        str(record.get("state_dir") or default_state_dir("review-requests")),
+        "--require-method",
+    ]
+    methods = record.get("notification_methods")
+    if isinstance(methods, str) and methods:
+        command.extend(["--methods", methods])
+    hook = record.get("notification_hook")
+    if isinstance(hook, str) and hook:
+        command.extend(["--hook", hook])
+    dashboard_url = record.get("dashboard_url")
+    if isinstance(dashboard_url, str) and dashboard_url:
+        command.extend(["--dashboard-url", dashboard_url])
+    session_name = record.get("session_name")
+    if isinstance(session_name, str) and session_name:
+        command.extend(["--session-name", session_name])
+    try:
+        result = subprocess.run(command, check=False)
+    except OSError:
+        return False
+    if result.returncode == 3:
+        return None
+    return result.returncode == 0
+
+
 def output_digest(terminal_id: str) -> str | None:
     query = parse.urlencode({"mode": "full"})
     payload = api_get(f"/terminals/{terminal_id}/output?{query}")
@@ -188,6 +317,8 @@ def main(argv: list[str]) -> int:
         status = "error" if failure else str(terminal.get("status") or "unknown").lower()
         suffix = f": {failure['detail']}" if failure else ""
         label = f"{session_name}/{terminal_id} ({status}{suffix})"
+        if status != "waiting_user_answer" and not parsed.dry_run:
+            clear_permission_alert(terminal_id)
 
         if tmux_sessions and session_name not in tmux_sessions:
             orphaned += 1
@@ -200,6 +331,14 @@ def main(argv: list[str]) -> int:
         if status == "waiting_user_answer":
             blocked += 1
             print(f"blocked: {label} awaits a human answer; not reaping")
+            if not parsed.dry_run:
+                record = dispatch_record(session_name)
+                if record is not None:
+                    outcome = notify_permission_request_once(terminal_id, session_name, record)
+                    if outcome == "notified":
+                        print(f"notified: {label} requires permission")
+                    elif outcome == "failed":
+                        print(f"failed to notify: {label} requires permission", file=sys.stderr)
             stalls.pop(terminal_id, None)
             continue
 
@@ -243,8 +382,8 @@ def main(argv: list[str]) -> int:
         stalls.pop(terminal_id, None)
     if not parsed.dry_run:
         prune_failures(seen)
-    if not parsed.dry_run:
         save_stalls(stalls)
+        prune_permission_alerts(seen)
 
     if not observed:
         print("No PR Watch CAO terminals.")

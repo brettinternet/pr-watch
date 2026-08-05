@@ -152,7 +152,9 @@ New sessions are named by work type, repository, pull request, and initial revis
 
 `PR_WATCH_INSTRUCTIONS_FILE` is composed before `PR_WATCH_INSTRUCTIONS`; the inline value therefore takes precedence. The babysitter equivalents are `PR_WATCH_BABYSIT_INSTRUCTIONS_FILE` and `PR_WATCH_BABYSIT_INSTRUCTIONS`. `PR_WATCH_VOICE_INSTRUCTIONS_FILE` supplies shared voice rules for both pipelines, while `PR_WATCH_VOICE_INSTRUCTIONS` is appended afterward under an explicit precedence marker. The corresponding `--instructions`, `--instructions-file`, `--voice-instructions`, and `--voice-instructions-file` options follow the same order.
 
-Set `PR_WATCH_HOOK` to an executable for lifecycle notifications. When both `PUSHOVER_TOKEN` and `PUSHOVER_USER_KEY` are set, CAO selects `scripts/pushover-hook.sh` automatically. The selected hook is propagated to dispatch, approval-requested, reviewed, babysit-ready, and babysit-blocked events.
+Set `PR_WATCH_NOTIFICATION_METHODS` to a comma-separated list of `hook`, `pushover`, and `macos`; methods run independently, so `pushover,macos` reaches both. `hook` invokes `PR_WATCH_HOOK`; `pushover` requires both `PUSHOVER_TOKEN` and `PUSHOVER_USER_KEY`; `macos` posts a local system notification through `osascript`. With no methods configured, CAO selects `hook` when `PR_WATCH_HOOK` is set or `pushover` when both Pushover credentials are set.
+
+Every configured method receives `dispatched`, `approval-requested`, `reviewed`, `babysit-ready`, `babysit-blocked`, and `permission-required` lifecycle events. A `permission-required` event is emitted once when CAO reports a session as `waiting_user_answer`; it includes the local dashboard URL. Run a bounded watcher (which reaps sessions every `PR_WATCH_POLL_SECONDS`) or `task cao:sessions:reap` to observe and notify on prompts.
 
 ## Troubleshooting
 

@@ -62,6 +62,7 @@ def policy_hash(
     post_mode: str = "",
     inline_comments: str = "",
     notification_hook: str = "",
+    notification_methods: str = "",
 ) -> str:
     """Hash every dispatch policy input that affects watcher deduplication."""
     values = (
@@ -72,5 +73,6 @@ def policy_hash(
         post_mode,
         inline_comments,
         notification_hook,
+        notification_methods,
     )
     return hashlib.sha256("\0".join(values).encode()).hexdigest()

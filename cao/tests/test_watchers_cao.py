@@ -96,7 +96,7 @@ class WatchersCaoTests(unittest.TestCase):
         self.assertEqual(babysit["voice_instructions_inline"], "Inline voice instructions.")
 
 
-    def test_watchers_select_pushover_hook_when_credentials_are_paired(self) -> None:
+    def test_watchers_select_pushover_method_when_credentials_are_paired(self) -> None:
         environment = {
             "PR_WATCH_REPOSITORY": "acme/widgets",
             "PUSHOVER_TOKEN": "token",
@@ -107,9 +107,10 @@ class WatchersCaoTests(unittest.TestCase):
             babysit = watch_owned_prs.parse_args(["--repo", "acme/widgets"])
         assert review is not None
         assert babysit is not None
-        expected = str(ROOT / "scripts" / "pushover-hook.sh")
-        self.assertEqual(review["hook"], expected)
-        self.assertEqual(babysit["hook"], expected)
+        self.assertEqual(review["hook"], "")
+        self.assertEqual(babysit["hook"], "")
+        self.assertEqual(review["notification_methods"], "pushover")
+        self.assertEqual(babysit["notification_methods"], "pushover")
 
     def test_review_search_args_and_dedup_identity_match_root_behavior(self) -> None:
         with tempfile.TemporaryDirectory() as state:

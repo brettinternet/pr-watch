@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import cast
 
-from cao_env import cao_root, default_state_dir, resolve_notification_hook
+from cao_env import cao_root, default_state_dir, resolve_notification_hook, resolve_notification_methods
 from instruction_policy import (
     DEFAULT_VOICE_INSTRUCTIONS_FILE,
     compose_instruction_text,
@@ -257,6 +257,8 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
     config["jitter"] = parse_duration(config["jitter_minutes"], config["jitter_seconds"], 546, 32767, "--jitter", minute_label="--jitter-minutes")
     try:
         config["hook"] = resolve_notification_hook(str(config["hook"]), env=env, root=cao_root())
+        notification_environment = {**env, "PR_WATCH_HOOK": str(config["hook"])}
+        config["notification_methods"] = ",".join(resolve_notification_methods(env=notification_environment, root=cao_root()))
     except ValueError as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(2)
@@ -310,6 +312,7 @@ class ReviewRequestWatcher(PollingWatcher):
                 post_mode=str(config["post_mode"]),
                 inline_comments=str(config.get("inline_comments", "true")),
                 notification_hook=str(config.get("hook", "")),
+                notification_methods=str(config.get("notification_methods", "")),
             ),
         )
         self.repository = str(config["repository"])
@@ -327,6 +330,7 @@ class ReviewRequestWatcher(PollingWatcher):
             post_mode=str(self.config["post_mode"]),
             inline_comments=str(self.config.get("inline_comments", "true")),
             notification_hook=str(self.config.get("hook", "")),
+            notification_methods=str(self.config.get("notification_methods", "")),
         )
 
     def search_args(self) -> list[str]:

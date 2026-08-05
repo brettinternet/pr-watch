@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import cast
 
-from cao_env import cao_root, default_state_dir, map_provider, resolve_notification_hook
+from cao_env import cao_root, default_state_dir, map_provider, resolve_notification_hook, resolve_notification_methods
 from instruction_policy import (
     DEFAULT_VOICE_INSTRUCTIONS_FILE,
     compose_instruction_text,
@@ -193,6 +193,8 @@ def parse_args(argv: list[str]) -> dict[str, object]:
     config["reviewer"] = reviewer
     try:
         config["hook"] = resolve_notification_hook(str(config["hook"]), env=env, root=cao_root())
+        notification_environment = {**env, "PR_WATCH_HOOK": str(config["hook"])}
+        config["notification_methods"] = ",".join(resolve_notification_methods(env=notification_environment, root=cao_root()))
     except ValueError as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(2)
@@ -214,6 +216,7 @@ class OwnedPRWatcher(PollingWatcher):
                 provider=str(config["provider"]),
                 reviewer=str(config["reviewer"]),
                 notification_hook=str(config.get("hook", "")),
+                notification_methods=str(config.get("notification_methods", "")),
             ),
         )
 

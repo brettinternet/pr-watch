@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import os
 import subprocess
+import shlex
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from string import Template
 from typing import Any
 
-from cao_env import cao_command, cao_root, default_state_dir, map_provider, parse_session_name, resolve_notification_hook, work_session_name
+from cao_env import cao_command, cao_root, control_dir, default_state_dir, map_provider, parse_session_name, resolve_notification_hook, resolve_notification_methods, work_session_name
 from session_failures import failure_dir
 from dispatch_review import append_jsonl, emit_event, fail, json_compact
 from instruction_policy import (
@@ -30,14 +31,15 @@ BABYSIT_MESSAGE_TEMPLATE = Template(
 PR URL: $pr_url
 Head OID: $head_oid
 Reviewer: $reviewer
-Notification hook: $notification_hook
+Notification methods: $notification_methods
 State directory: $state_dir
 
 Instructions:
 $instructions
 
 Use the provided workdir for the checkout. Notify lifecycle events only with:
-$notify_script --event babysit-ready|babysit-blocked --pr "$pr_url" --head-oid "$head_oid_arg" --state-dir "$state_dir"$hook_arg
+- ready: $notify_script_arg --event babysit-ready --pr "$pr_url" --head-oid "$head_oid_arg" --state-dir $state_dir_arg$method_arg$hook_arg
+- blocked: $notify_script_arg --event babysit-blocked --pr "$pr_url" --head-oid "$head_oid_arg" --state-dir $state_dir_arg$method_arg$hook_arg
 Never merge, force-push, dismiss reviews, or write outside the source branch.
 """
 )
@@ -148,6 +150,8 @@ def main(argv: list[str]) -> int:
     values["reviewer"] = reviewer
     try:
         hook = resolve_notification_hook(str(values["hook"]), env=os.environ, root=cao_root())
+        notification_environment = {**os.environ, "PR_WATCH_HOOK": hook}
+        notification_methods = ",".join(resolve_notification_methods(env=notification_environment, root=cao_root()))
     except ValueError as error:
         return fail(str(error))
 
@@ -170,6 +174,7 @@ def main(argv: list[str]) -> int:
         provider=provider,
         reviewer=reviewer,
         notification_hook=hook,
+        notification_methods=notification_methods,
     )
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     record: dict[str, Any] = {
@@ -181,19 +186,24 @@ def main(argv: list[str]) -> int:
         "reviewer": reviewer,
         "state_dir": str(state_dir),
         "notification_hook": hook,
+        "notification_methods": notification_methods,
     }
     workdir = cao_root() / ".work" / f"{pr_url.split('/')[3]}-{pr_url.split('/')[4]}-{pr_url.rsplit('/', 1)[1]}"
     workdir.mkdir(parents=True, exist_ok=True)
-    hook_arg = f' --hook "{hook}"' if hook else ""
+    hook_arg = f" --hook {shlex.quote(hook)}" if hook else ""
+    method_arg = f' --methods "{notification_methods}"' if notification_methods else ""
+    state_dir_arg = shlex.quote(str(state_dir))
     message = BABYSIT_MESSAGE_TEMPLATE.substitute(
         pr_url=pr_url,
         head_oid=head_oid or "unknown",
         head_oid_arg=head_oid,
         reviewer=reviewer or "none",
-        notification_hook=hook or "none",
+        notification_methods=notification_methods or "none",
         state_dir=str(state_dir),
         instructions=str(values["instructions"]),
-        notify_script=str(cao_root() / "scripts" / "notify.sh"),
+        notify_script_arg=shlex.quote(str(cao_root() / "scripts" / "notify.sh")),
+        state_dir_arg=state_dir_arg,
+        method_arg=method_arg,
         hook_arg=hook_arg,
     )
     launch_command = [
@@ -232,12 +242,16 @@ def main(argv: list[str]) -> int:
         }
     )
     append_jsonl(state_dir / "dispatches.jsonl", record)
+    append_jsonl(control_dir() / "session-dispatches.jsonl", record)
     append_jsonl(state_dir / "events.jsonl", record)
     emit_event("babysit.dispatched", pr_url, json_compact(record))
     notify = str(cao_root() / "scripts" / "notify.sh")
     notify_env = os.environ.copy()
     notify_env["PR_WATCH_HOOK"] = hook
+    notify_env["PR_WATCH_NOTIFICATION_METHODS"] = notification_methods
     notify_command = [notify, "--event", "dispatched", "--pr", pr_url, "--head-oid", head_oid, "--state-dir", str(state_dir)]
+    if notification_methods:
+        notify_command.extend(["--methods", notification_methods])
     if hook:
         notify_command.extend(["--hook", hook])
     try:

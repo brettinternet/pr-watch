@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -113,6 +114,79 @@ class ReapSessionsTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.deleted, [])
         self.assertIn("blocked", output)
+
+    def test_waiting_user_answer_notifies_once_per_blocked_transition(self) -> None:
+        record = {
+            "pr_url": "https://github.com/acme/widgets/pull/7",
+            "head_oid": "head-seven",
+            "state_dir": str(self.control),
+            "notification_methods": "hook,macos",
+            "dashboard_url": "http://localhost:9889",
+        }
+        with mock.patch.object(reap_sessions, "dispatch_record", return_value=record), mock.patch.object(
+            reap_sessions, "notify_permission_request", return_value=True
+        ) as notify:
+            _, output = self.run_reaper([terminal("cccccccc", "waiting_user_answer")])
+            self.run_reaper([terminal("cccccccc", "waiting_user_answer")])
+            self.assertIn("notified", output)
+            notify.assert_called_once_with(record)
+            self.run_reaper([terminal("cccccccc", "processing")])
+            self.run_reaper([terminal("cccccccc", "waiting_user_answer")])
+            self.assertEqual(notify.call_count, 2)
+
+    def test_permission_alert_claim_notifies_only_once(self) -> None:
+        record = {"pr_url": "https://github.com/acme/widgets/pull/7"}
+        with mock.patch.object(reap_sessions, "notify_permission_request", return_value=True) as notify:
+            self.assertEqual(reap_sessions.notify_permission_request_once("cccccccc", "cao-session", record), "notified")
+            self.assertEqual(reap_sessions.notify_permission_request_once("cccccccc", "cao-session", record), "already")
+        notify.assert_called_once_with(record)
+
+    def test_permission_notification_forwards_stored_dispatch_context(self) -> None:
+        record = {
+            "pr_url": "https://github.com/acme/widgets/pull/7",
+            "head_oid": "head-seven",
+            "state_dir": str(self.control),
+            "notification_methods": "pushover,macos",
+            "notification_hook": "/tmp/hook.sh",
+            "dashboard_url": "http://localhost:9889",
+            "session_name": "review-acme-widgets-7-head-seven",
+        }
+        with mock.patch.object(reap_sessions, "cao_root", return_value=Path("/cao")), mock.patch.object(
+            reap_sessions.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
+        ) as run:
+            self.assertTrue(reap_sessions.notify_permission_request(record))
+        self.assertEqual(
+            run.call_args.args[0],
+            [
+                "/cao/scripts/notify.sh",
+                "--event",
+                "permission-required",
+                "--pr",
+                record["pr_url"],
+                "--head-oid",
+                record["head_oid"],
+                "--state-dir",
+                record["state_dir"],
+                "--require-method",
+                "--methods",
+                record["notification_methods"],
+                "--hook",
+                record["notification_hook"],
+                "--dashboard-url",
+                record["dashboard_url"],
+                "--session-name",
+                record["session_name"],
+            ],
+        )
+
+    def test_dispatch_record_reads_central_index_for_custom_state_directory(self) -> None:
+        record = {
+            "session_name": "cao-session",
+            "pr_url": "https://github.com/acme/widgets/pull/7",
+            "state_dir": "/custom/state",
+        }
+        (self.control / "session-dispatches.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+        self.assertEqual(reap_sessions.dispatch_record("cao-session"), record)
 
     def test_processing_survives_until_output_goes_stale(self) -> None:
         """A changing output buffer means the agent is working, not hung."""

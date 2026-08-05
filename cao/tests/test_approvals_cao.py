@@ -95,7 +95,7 @@ class ApprovalsCaoTests(unittest.TestCase):
 
 
 
-    def test_approval_notify_resolves_pushover_hook(self) -> None:
+    def test_approval_notify_resolves_pushover_method(self) -> None:
         with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
             environment = self.env(
                 control,
@@ -108,7 +108,7 @@ class ApprovalsCaoTests(unittest.TestCase):
             ) as run:
                 approvals._notify(environment, event="reviewed", canonical=PR, head_oid=HEAD)
             command = run.call_args.args[0]
-            self.assertEqual(command[-2:], ["--hook", str(approvals.cao_root() / "scripts" / "pushover-hook.sh")])
+            self.assertEqual(command[-2:], ["--methods", "pushover"])
 
     def test_request_persists_explicit_hook_and_forwards_it(self) -> None:
         with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as hooks:
