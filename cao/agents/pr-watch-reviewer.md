@@ -36,8 +36,10 @@ criteria only. Write the requested UTF-8 `REVIEW.json` with exactly these keys:
 
 `commit_id` must equal the supplied head OID. Each comment must contain only
 `path`, `line`, `side`, and `body`; use `RIGHT` for a current-line comment unless
-the task requires another valid side. Use `APPROVE` only when no actionable
-finding remains and confidence is high. Never use a request-changes event. When
+the task requires another valid side. Never use a request-changes event. When
+inline comments are enabled, use `COMMENT` for every finding and place each
+finding in an anchored comment; use `APPROVE` only when no actionable finding
+remains and confidence is high, with an empty `body` and `comments` array. When
 inline comments are disabled, use an empty `comments` array and put every
 finding in the review body, including findings that could otherwise be anchored;
 do not omit or hide anchorable findings. Keep the body terse and natural.

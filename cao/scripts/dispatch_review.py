@@ -343,6 +343,7 @@ def main(argv: list[str]) -> int:
             direct_reviewer=direct_reviewer,
             head_oid=head_oid,
             post_mode=post_mode,
+            inline_comments=str(values["inline_comments"]) == "true",
             env=safety_environment,
         )
     except RateLimitError as exc:

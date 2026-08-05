@@ -14,6 +14,7 @@ from request_review_approval import _render_review
 from review_safety import (
     SAFETY_EXIT_CODE,
     SafetyError,
+    authorization_inline_comments,
     activate_gate_authorization,
     canonical_review,
     canonicalize_pr_url,
@@ -124,14 +125,14 @@ def _list(environment: dict[str, str]) -> int:
 
 def _show(environment: dict[str, str], canonical: str) -> int:
     _, record = _single_pending(environment, canonical)
-    review = canonical_review(record["review"])
+    review = canonical_review(record["review"], inline_comments=authorization_inline_comments(record))
     print(_render_review(review, str(record["review_digest"]), canonical, str(record.get("head_oid", ""))), end="")
     return 0
 
 
 def _approve(environment: dict[str, str], canonical: str) -> int:
     token, record = _single_pending(environment, canonical)
-    review = canonical_review(record["review"])
+    review = canonical_review(record["review"], inline_comments=authorization_inline_comments(record))
     if str(record.get("review_digest", "")) != review_digest(review):
         raise SafetyError("pending draft digest does not match its stored review")
     current_head, state = _head_and_state(canonical)

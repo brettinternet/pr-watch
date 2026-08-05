@@ -62,7 +62,7 @@ class DispatchCaoTests(unittest.TestCase):
                 dispatch_review,
                 "reserve_dispatch_and_issue_authorization",
                 return_value="authorization-token",
-            ), mock.patch.object(
+            ) as authorize, mock.patch.object(
                 dispatch_review,
                 "cao_command",
                 return_value=subprocess.CompletedProcess(
@@ -127,6 +127,7 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertEqual(record["direct_reviewer"], "brett")
             self.assertEqual(record["state_dir"], str(Path(state).resolve()))
             self.assertEqual(record["authorization_digest"], hashlib.sha256(b"authorization-token").hexdigest())
+            self.assertTrue(authorize.call_args.kwargs["inline_comments"])
             notify.assert_called_once()
 
     def test_review_launch_failure_records_stderr_and_does_not_mark_dispatch(self) -> None:

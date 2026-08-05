@@ -11,6 +11,7 @@ from pathlib import Path
 from review_safety import (
     SAFETY_EXIT_CODE,
     SafetyError,
+    authorization_inline_comments,
     canonical_review,
     canonicalize_pr_url,
     consume_authorization,
@@ -75,12 +76,12 @@ def _head_and_state(canonical: str) -> tuple[str, str]:
     return head.strip(), state.strip().upper()
 
 
-def _review_from_file(path: str) -> dict:
+def _review_from_file(path: str, *, inline_comments: bool) -> dict:
     try:
         value = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise SafetyError(f"Review file is not readable JSON: {path}") from exc
-    return canonical_review(value)
+    return canonical_review(value, inline_comments=inline_comments)
 
 
 def _reviews_endpoint(canonical: str) -> str:
@@ -129,7 +130,7 @@ def main(argv: list[str]) -> int:
             raise SafetyError("Review authorization has an unsupported post mode")
         if not review_file:
             raise SafetyError("Automatic publication requires --review-file")
-        review = _review_from_file(review_file)
+        review = _review_from_file(review_file, inline_comments=authorization_inline_comments(record))
         current_head, state = _head_and_state(canonical)
         if state != "OPEN":
             raise SafetyError(f"The PR is {state.lower()}; publication is closed")

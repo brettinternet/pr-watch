@@ -17,6 +17,7 @@ from review_safety import (
     SCOPE_VARS,
     SafetyError,
     _atomic_write,
+    authorization_inline_comments,
     canonical_review,
     canonicalize_pr_url,
     emergency_active,
@@ -139,10 +140,6 @@ def send_request(
     hook: str = "",
 ) -> dict[str, str]:
     canonical = canonicalize_pr_url(pr_url)
-    review = canonical_review(review)
-    if not head_oid.strip() or review["commit_id"] != head_oid:
-        raise SafetyError("Review approval is bound to a different PR head")
-    digest = review_digest(review)
     environment = publication_environment()
     try:
         selected_hook = resolve_notification_hook(hook, env=environment, root=cao_root())
@@ -156,6 +153,10 @@ def send_request(
             raise SafetyError("Approval is bound to a different PR head")
         if str(record.get("direct_reviewer", "")) != direct_reviewer.lower():
             raise SafetyError("Review authorization is bound to a different direct reviewer")
+        review = canonical_review(review, inline_comments=authorization_inline_comments(record))
+        if not head_oid.strip() or review["commit_id"] != head_oid:
+            raise SafetyError("Review approval is bound to a different PR head")
+        digest = review_digest(review)
         scope = str(record.get("scope", ""))
         configured = [name for name in SCOPE_VARS if environment.get(name, "").strip()]
         if scope == "all":

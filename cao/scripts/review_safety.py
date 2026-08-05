@@ -209,6 +209,7 @@ def reserve_dispatch_and_issue_authorization(
     *,
     direct_reviewer: str = "",
     post_mode: str = "auto",
+    inline_comments: bool = True,
     head_oid: str = "",
     now: float | None = None,
     env: Mapping[str, str] | None = None,
@@ -218,6 +219,8 @@ def reserve_dispatch_and_issue_authorization(
         raise SafetyError("Direct reviewer must be a valid GitHub login")
     if post_mode not in {"auto", "approval"}:
         raise SafetyError("post_mode must be auto or approval")
+    if not isinstance(inline_comments, bool):
+        raise SafetyError("inline_comments must be a boolean")
     if post_mode == "approval" and not head_oid.strip():
         raise SafetyError("Approval-gated authorization requires a PR head SHA")
     current = time.time() if now is None else now
@@ -260,6 +263,7 @@ def reserve_dispatch_and_issue_authorization(
             "expires_at": current + AUTHORIZATION_TTL_SECONDS,
             "consumed": False,
             "post_mode": post_mode,
+            "inline_comments": inline_comments,
             "head_oid": head_oid.strip(),
         }
         if post_mode == "approval":
@@ -268,7 +272,7 @@ def reserve_dispatch_and_issue_authorization(
         return token
 
 
-def canonical_review(value: object) -> dict[str, Any]:
+def canonical_review(value: object, *, inline_comments: bool | None = None) -> dict[str, Any]:
     """Validate and deterministically normalize a GitHub review payload."""
     if not isinstance(value, dict) or set(value) != {"event", "body", "commit_id", "comments"}:
         raise SafetyError("Review payload must contain exactly event, body, commit_id, and comments")
@@ -307,6 +311,11 @@ def canonical_review(value: object) -> dict[str, Any]:
         raise SafetyError("Approval reviews cannot contain comments")
     if event == "COMMENT" and not normalized_body:
         raise SafetyError("Comment reviews require a body")
+    if inline_comments is True:
+        if event == "APPROVE" and normalized_body:
+            raise SafetyError("Inline-enabled approval reviews must have an empty body")
+        if event == "COMMENT" and not normalized_comments:
+            raise SafetyError("Inline-enabled comment reviews require inline comments")
     normalized_comments.sort(key=lambda comment: (comment["path"], comment["line"], comment["side"], comment["body"]))
     return {"event": event, "body": normalized_body, "commit_id": commit_id.strip(), "comments": normalized_comments}
 
@@ -315,6 +324,14 @@ def review_digest(review: object) -> str:
     canonical = canonical_review(review)
     payload = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def authorization_inline_comments(record: Mapping[str, Any]) -> bool:
+    """Return the immutable inline-comment policy for an authorization."""
+    inline_comments = record.get("inline_comments")
+    if not isinstance(inline_comments, bool):
+        raise SafetyError("Review authorization has an invalid inline comments policy")
+    return inline_comments
 
 
 def read_authorization(token: str, *, env: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -380,8 +397,6 @@ def activate_gate_authorization(
 ) -> str:
     """Exchange an approved immutable review draft for a short-lived auto token."""
     canonical = canonicalize_pr_url(pr_url)
-    review = canonical_review(review)
-    digest = review_digest(review)
     current = time.time() if now is None else now
     with safety_lock(env) as directory:
         if emergency_active(env):
@@ -398,6 +413,9 @@ def activate_gate_authorization(
             raise SafetyError("Review authorization does not require approval")
         if canonicalize_pr_url(str(record.get("pr_url", ""))) != canonical or str(record.get("head_oid", "")) != head_oid:
             raise SafetyError("Approval is bound to a different PR head")
+        inline_comments = authorization_inline_comments(record)
+        review = canonical_review(review, inline_comments=inline_comments)
+        digest = review_digest(review)
         if review["commit_id"] != head_oid:
             raise SafetyError("Approval review is bound to a different commit")
         if str(record.get("direct_reviewer", "")) != direct_reviewer.lower():
@@ -425,6 +443,7 @@ def activate_gate_authorization(
             "review": review,
             "review_digest": digest,
             "source_gate": token,
+            "inline_comments": inline_comments,
         }
         record["consumed"] = True
         record["consumed_at"] = current

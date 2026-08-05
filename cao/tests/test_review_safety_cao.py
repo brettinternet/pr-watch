@@ -91,6 +91,7 @@ class ReviewSafetyCaoTests(unittest.TestCase):
             token = self.gate(directory)
             record = review_safety.read_authorization(token, env=environment)
             self.assertIsNone(record["expires_at"])
+            self.assertTrue(record["inline_comments"])
             self.request(directory, state, token)
             auto = review_safety.activate_gate_authorization(
                 token,
@@ -100,6 +101,7 @@ class ReviewSafetyCaoTests(unittest.TestCase):
                 now=100,
                 env=environment,
             )
+            self.assertTrue(review_safety.read_authorization(auto, env=environment)["inline_comments"])
             self.assertEqual(review_safety.consume_authorization(auto, CANONICAL, now=101, env=environment), "repository:acme/widgets")
             with self.assertRaisesRegex(review_safety.SafetyError, "already-consumed"):
                 review_safety.read_authorization(token, env=environment)
@@ -137,6 +139,49 @@ class ReviewSafetyCaoTests(unittest.TestCase):
                 with self.assertRaisesRegex(review_safety.SafetyError, "timestamp"):
                     review_safety.reserve_dispatch_and_issue_authorization(CANONICAL, "repository:acme/widgets", now=100, env=environment)
 
+
+    def test_inline_policy_rejects_unanchored_findings(self) -> None:
+        unanchored_approval = {
+            "event": "APPROVE",
+            "body": "Two non-blocking things worth a look.",
+            "commit_id": HEAD,
+            "comments": [],
+        }
+        unanchored_comment = {**unanchored_approval, "event": "COMMENT"}
+        with self.assertRaisesRegex(review_safety.SafetyError, "approval reviews must have an empty body"):
+            review_safety.canonical_review(unanchored_approval, inline_comments=True)
+        with self.assertRaisesRegex(review_safety.SafetyError, "comment reviews require inline comments"):
+            review_safety.canonical_review(unanchored_comment, inline_comments=True)
+        self.assertEqual(
+            review_safety.canonical_review(unanchored_comment, inline_comments=False),
+            unanchored_comment,
+        )
+
+    def test_approval_request_rejects_unanchored_inline_draft(self) -> None:
+        review = {
+            "event": "APPROVE",
+            "body": "Two non-blocking things worth a look.",
+            "commit_id": HEAD,
+            "comments": [],
+        }
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as state:
+            token = self.gate(directory)
+            with self.assertRaisesRegex(review_safety.SafetyError, "approval reviews must have an empty body"):
+                self.request(directory, state, token, review)
+
+    def test_auto_publish_rejects_unanchored_inline_draft(self) -> None:
+        review = {"event": "COMMENT", "body": "A finding.", "commit_id": HEAD, "comments": []}
+        with tempfile.TemporaryDirectory() as directory:
+            environment = self.env(directory, PR_WATCH_REPOSITORY="acme/widgets")
+            token = self.gate(directory, post_mode="auto")
+            draft = Path(directory) / "review.json"
+            draft.write_text(json.dumps(review), encoding="utf-8")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(publish_review.subprocess, "run") as run:
+                self.assertEqual(
+                    publish_review.main(["--authorization", token, "--pr", PR, "--review-file", str(draft)]),
+                    review_safety.SAFETY_EXIT_CODE,
+                )
+            run.assert_not_called()
 
     def test_scope_is_rechecked_at_publication(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
