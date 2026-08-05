@@ -12,7 +12,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-from cao_env import cao_command, cao_root, control_dir, default_state_dir, map_provider, parse_session_name, resolve_notification_hook, resolve_notification_methods, work_session_name
+from cao_env import cao_command, cao_root, control_dir, default_state_dir, install_agent_profile, map_provider, parse_session_name, resolve_notification_hook, resolve_notification_methods, work_session_name
 from session_failures import failure_dir
 from dispatch_review import append_jsonl, emit_event, fail, json_compact
 from instruction_policy import (
@@ -56,6 +56,7 @@ Options:
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH              Executable notification hook
   --provider NAME          opencode, claude, codex, or mock (default: opencode)
+  --model MODEL            Override the babysitter model (PR_WATCH_BABYSIT_MODEL; default: provider active model)
   --state-dir PATH         Local state (default: cao/.pr-watch/owned-prs)
   --head-oid OID           Initial PR head for durable dispatch evidence
   -h, --help               Show this help
@@ -75,6 +76,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         or str(DEFAULT_VOICE_INSTRUCTIONS_FILE),
         "hook": os.environ.get("PR_WATCH_HOOK", ""),
         "provider": os.environ.get("PR_WATCH_PROVIDER") or "opencode",
+        "model": os.environ.get("PR_WATCH_BABYSIT_MODEL", ""),
         "state_dir": os.environ.get("PR_WATCH_BABYSIT_STATE_DIR") or str(default_state_dir("owned-prs")),
         "head_oid": os.environ.get("PR_WATCH_HEAD_OID", ""),
     }
@@ -87,6 +89,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "--voice-instructions-file": "voice_instructions_file",
         "--hook": "hook",
         "--provider": "provider",
+        "--model": "model",
         "--state-dir": "state_dir",
         "--head-oid": "head_oid",
     }
@@ -166,12 +169,17 @@ def main(argv: list[str]) -> int:
         print(error, file=sys.stderr)
         return 1
     provider = str(values["provider"])
-    cao_provider = map_provider(provider)
+    try:
+        cao_provider = map_provider(provider)
+        install_agent_profile("pr-watch-babysitter", str(values["model"]))
+    except (RuntimeError, ValueError) as error:
+        return fail(str(error), 1)
     head_oid = str(values["head_oid"])
     dispatch_policy_hash = policy_hash(
         profile="pr-watch-babysitter",
         instructions=str(values["instructions"]),
         provider=provider,
+        model=str(values["model"]).strip(),
         reviewer=reviewer,
         notification_hook=hook,
         notification_methods=notification_methods,

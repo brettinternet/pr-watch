@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -130,6 +131,25 @@ class CaoEnvironmentTests(unittest.TestCase):
             cao_env.cao_command(["cao-server", "--port", "9889"])
 
         self.assertEqual(run.call_args.args[0], ["cao-server", "--port", "9889"])
+
+    def test_install_agent_profile_materializes_optional_model(self) -> None:
+        installed_profiles: list[str] = []
+
+        def capture(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            installed_profiles.append(Path(command[1]).read_text(encoding="utf-8"))
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch.object(cao_env, "cao_command", side_effect=capture):
+            cao_env.install_agent_profile("pr-watch-reviewer", "anthropic/claude-sonnet-4-6")
+            cao_env.install_agent_profile("pr-watch-babysitter")
+
+        self.assertIn('model: "anthropic/claude-sonnet-4-6"', installed_profiles[0])
+        self.assertNotIn("model:", installed_profiles[1])
+
+    def test_install_agent_profile_reports_command_failure(self) -> None:
+        with mock.patch.object(cao_env, "cao_command", side_effect=FileNotFoundError("cao")):
+            with self.assertRaisesRegex(RuntimeError, "Unable to install CAO profile pr-watch-reviewer"):
+                cao_env.install_agent_profile("pr-watch-reviewer")
 
     def test_parse_session_name_is_safe(self) -> None:
         self.assertEqual(

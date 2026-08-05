@@ -20,7 +20,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-from cao_env import cao_command, cao_root, control_dir, default_state_dir, map_provider, parse_session_name, resolve_notification_hook, resolve_notification_methods, work_session_name
+from cao_env import cao_command, cao_root, control_dir, default_state_dir, install_agent_profile, map_provider, parse_session_name, resolve_notification_hook, resolve_notification_methods, work_session_name
 from session_failures import failure_dir
 from instruction_policy import (
     DEFAULT_VOICE_INSTRUCTIONS_FILE,
@@ -75,6 +75,7 @@ Options:
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH              Executable notification hook (PR_WATCH_HOOK)
   --provider NAME          opencode, claude, codex, or mock (PR_WATCH_PROVIDER; default: opencode)
+  --model MODEL            Override the reviewer model (PR_WATCH_REVIEW_MODEL; default: provider active model)
   --post-mode MODE         auto or approval (PR_WATCH_REVIEW_POST_MODE; default: auto)
   --state-dir PATH         Local event state (default: cao/.pr-watch/review-requests)
   --head-oid OID           Head revision for durable dispatch evidence
@@ -108,6 +109,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         ),
         "hook": os.environ.get("PR_WATCH_HOOK", ""),
         "provider": env_or("PR_WATCH_PROVIDER", "opencode"),
+        "model": os.environ.get("PR_WATCH_REVIEW_MODEL", ""),
         "post_mode": env_or("PR_WATCH_REVIEW_POST_MODE", "auto"),
         "inline_comments": env_or("PR_WATCH_REVIEW_INLINE_COMMENTS", "true"),
         "state_dir": env_or("PR_WATCH_STATE_DIR", str(default_state_dir("review-requests"))),
@@ -126,6 +128,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "--voice-instructions-file": "voice_instructions_file",
         "--hook": "hook",
         "--provider": "provider",
+        "--model": "model",
         "--post-mode": "post_mode",
         "--state-dir": "state_dir",
         "--head-oid": "head_oid",
@@ -301,8 +304,9 @@ def main(argv: list[str]) -> int:
     provider = str(values["provider"])
     try:
         cao_provider = map_provider(provider)
-    except ValueError as exc:
-        return fail(str(exc))
+        install_agent_profile("pr-watch-reviewer", str(values["model"]))
+    except (RuntimeError, ValueError) as exc:
+        return fail(str(exc), 1)
     post_mode = str(values["post_mode"])
     if post_mode not in {"auto", "approval"}:
         return fail("Unsupported post mode: expected auto or approval.")
@@ -341,6 +345,7 @@ def main(argv: list[str]) -> int:
         profile="pr-watch-reviewer",
         instructions=instructions,
         provider=provider,
+        model=str(values["model"]).strip(),
         reviewer=direct_reviewer,
         post_mode=post_mode,
         inline_comments=str(values["inline_comments"]),

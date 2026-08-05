@@ -42,6 +42,15 @@ The dashboard is `http://localhost:${CAO_SERVER_PORT:-9889}`. It is observabilit
 PR_WATCH_PROVIDER=opencode
 ```
 
+Set either optional model value in `cao/.env` to pin that agent type; leave it empty (the default) to let its provider select its currently active model:
+
+```dotenv
+PR_WATCH_REVIEW_MODEL=
+PR_WATCH_BABYSIT_MODEL=
+```
+
+`--model` overrides the corresponding value for one `review` or `babysit` command.
+
 CAO maps these public names to its provider values:
 
 | PR Watch value | CAO provider   |

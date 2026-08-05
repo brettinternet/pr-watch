@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -136,6 +138,36 @@ def cao_command(args: Sequence[str], **kwargs: Any) -> subprocess.CompletedProce
         or "9889"
     )
     return subprocess.run(command, env=environment, **kwargs)
+
+
+def install_agent_profile(profile_name: str, model: str = "") -> None:
+    """Install a profile, optionally overriding its model for this environment."""
+    source = cao_root() / "agents" / f"{profile_name}.md"
+    normalized_model = model.strip()
+    if not normalized_model:
+        _install_profile(source, profile_name)
+        return
+
+    source_text = source.read_text(encoding="utf-8")
+    match = re.match(r"\A---\n(?P<metadata>.*?)^---\n", source_text, re.DOTALL | re.MULTILINE)
+    if match is None:
+        raise ValueError(f"CAO profile {profile_name!r} has no YAML front matter")
+    metadata = re.sub(r"^model:.*\n", "", match.group("metadata"), flags=re.MULTILINE)
+    materialized = f"---\n{metadata}model: {json.dumps(normalized_model)}\n---\n{source_text[match.end():]}"
+    with tempfile.TemporaryDirectory() as directory:
+        profile = Path(directory) / source.name
+        profile.write_text(materialized, encoding="utf-8")
+        _install_profile(profile, profile_name)
+
+
+def _install_profile(profile: Path, profile_name: str) -> None:
+    try:
+        installed = cao_command(["install", str(profile)], capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise RuntimeError(f"Unable to install CAO profile {profile_name}: {error}") from error
+    if installed.returncode:
+        error = (installed.stderr or installed.stdout or "CAO profile installation failed").strip()
+        raise RuntimeError(f"Unable to install CAO profile {profile_name}: {error}")
 
 
 def parse_session_name(stdout: str) -> str:

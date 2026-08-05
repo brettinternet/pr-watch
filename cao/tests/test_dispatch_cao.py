@@ -42,9 +42,32 @@ class DispatchCaoTests(unittest.TestCase):
         assert review_values is not None
         assert babysit_values is not None
         self.assertEqual(review_values["provider"], "opencode")
+        self.assertEqual(review_values["model"], "")
         self.assertEqual(babysit_values["provider"], "opencode")
+        self.assertEqual(babysit_values["model"], "")
         self.assertIn("default: opencode", dispatch_review.USAGE)
+        self.assertIn("default: provider active model", dispatch_review.USAGE)
         self.assertIn("default: opencode", dispatch_babysit.USAGE)
+        self.assertIn("default: provider active model", dispatch_babysit.USAGE)
+
+    def test_model_configuration_accepts_environment_and_cli_override(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PR_WATCH_REVIEW_MODEL": "openai/gpt-5.4",
+                "PR_WATCH_BABYSIT_MODEL": "anthropic/claude-sonnet-4-6",
+            },
+            clear=True,
+        ):
+            review_values, review_code = dispatch_review.parse_args(["--model", "openai/gpt-5.5"])
+            babysit_values, babysit_code = dispatch_babysit.parse_args([])
+
+        self.assertEqual(review_code, 0)
+        self.assertEqual(babysit_code, 0)
+        assert review_values is not None
+        assert babysit_values is not None
+        self.assertEqual(review_values["model"], "openai/gpt-5.5")
+        self.assertEqual(babysit_values["model"], "anthropic/claude-sonnet-4-6")
 
 
     def test_review_launch_uses_fixed_profile_provider_workdir_and_records_session(self) -> None:
@@ -54,6 +77,7 @@ class DispatchCaoTests(unittest.TestCase):
                 os.environ,
                 {
                     "PR_WATCH_REPOSITORY": "acme/widgets",
+                    "PR_WATCH_REVIEW_MODEL": "openai/gpt-5.4",
                     "CAO_SERVER_PORT": "9988",
                 },
                 clear=True,
@@ -70,7 +94,9 @@ class DispatchCaoTests(unittest.TestCase):
                 return_value=subprocess.CompletedProcess(
                     ["cao"], 0, "Session created: cao-review-session\n", ""
                 ),
-            ) as launch, mock.patch.object(dispatch_review.subprocess, "run") as notify:
+            ) as launch, mock.patch.object(dispatch_review.subprocess, "run") as notify, mock.patch.object(
+                dispatch_review, "install_agent_profile"
+            ) as install:
                 self.assertEqual(
                     dispatch_review.main(
                         [
@@ -92,6 +118,7 @@ class DispatchCaoTests(unittest.TestCase):
                     ),
                     0,
                 )
+            install.assert_called_once_with("pr-watch-reviewer", "openai/gpt-5.4")
 
             command = launch.call_args.args[0]
             self.assertEqual(
@@ -150,7 +177,7 @@ class DispatchCaoTests(unittest.TestCase):
                 dispatch_review,
                 "cao_command",
                 return_value=subprocess.CompletedProcess(["cao"], 1, "", "launch failed"),
-            ), mock.patch.object(dispatch_review.subprocess, "run"):
+            ), mock.patch.object(dispatch_review, "install_agent_profile"), mock.patch.object(dispatch_review.subprocess, "run"):
                 self.assertEqual(
                     dispatch_review.main(["--pr", PR, "--repo", "acme/widgets", "--head-oid", "head-seven", "--state-dir", state]),
                     1,
@@ -176,7 +203,7 @@ class DispatchCaoTests(unittest.TestCase):
                 dispatch_review,
                 "cao_command",
                 return_value=subprocess.CompletedProcess(["cao"], 0, "Session created: review-session\n", ""),
-            ) as launch, mock.patch.object(dispatch_review.subprocess, "run"):
+            ) as launch, mock.patch.object(dispatch_review, "install_agent_profile"), mock.patch.object(dispatch_review.subprocess, "run"):
                 self.assertEqual(
                     dispatch_review.main(
                         [
@@ -210,7 +237,9 @@ class DispatchCaoTests(unittest.TestCase):
                 dispatch_babysit,
                 "cao_command",
                 return_value=subprocess.CompletedProcess(["cao"], 0, "Session created: babysit-session\n", ""),
-            ) as launch, mock.patch.object(dispatch_babysit.subprocess, "run"):
+            ) as launch, mock.patch.object(dispatch_babysit, "install_agent_profile") as install, mock.patch.object(
+                dispatch_babysit.subprocess, "run"
+            ):
                 self.assertEqual(
                     dispatch_babysit.main(
                         [
@@ -228,6 +257,7 @@ class DispatchCaoTests(unittest.TestCase):
                     ),
                     0,
                 )
+            install.assert_called_once_with("pr-watch-babysitter", "")
             command = launch.call_args.args[0]
             self.assertEqual(
                 command[0:13],
@@ -268,7 +298,7 @@ class DispatchCaoTests(unittest.TestCase):
                 dispatch_babysit,
                 "cao_command",
                 return_value=subprocess.CompletedProcess(["cao"], 0, "Session created: babysit-session\n", ""),
-            ) as launch, mock.patch.object(dispatch_babysit.subprocess, "run"):
+            ) as launch, mock.patch.object(dispatch_babysit, "install_agent_profile"), mock.patch.object(dispatch_babysit.subprocess, "run"):
                 self.assertEqual(
                     dispatch_babysit.main(
                         [
@@ -317,6 +347,8 @@ class DispatchCaoTests(unittest.TestCase):
                         str(voice),
                         "--provider",
                         "mock",
+                        "--model",
+                        "openai/gpt-5.4",
                         "--hook",
                         str(hook),
                         "--state-dir",
@@ -332,6 +364,7 @@ class DispatchCaoTests(unittest.TestCase):
                     "Override."
                 ),
                 provider="mock",
+                model="openai/gpt-5.4",
                 reviewer="octocat",
                 post_mode="",
                 inline_comments="",
@@ -343,7 +376,7 @@ class DispatchCaoTests(unittest.TestCase):
                 dispatch_babysit, "cao_root", return_value=fixture_root
             ), mock.patch.object(
                 dispatch_babysit, "cao_command", return_value=subprocess.CompletedProcess([], 0, "Session created: babysit-session\n", "")
-            ), mock.patch.object(dispatch_babysit.subprocess, "run"):
+            ), mock.patch.object(dispatch_babysit, "install_agent_profile"), mock.patch.object(dispatch_babysit.subprocess, "run"):
                 self.assertEqual(
                     dispatch_babysit.main(
                         [
@@ -361,6 +394,8 @@ class DispatchCaoTests(unittest.TestCase):
                             str(voice),
                             "--provider",
                             "mock",
+                            "--model",
+                            "openai/gpt-5.4",
                             "--hook",
                             str(hook),
                             "--state-dir",
@@ -404,6 +439,8 @@ class DispatchCaoTests(unittest.TestCase):
                         str(voice),
                         "--provider",
                         "mock",
+                        "--model",
+                        "anthropic/claude-sonnet-4-6",
                         "--post-mode",
                         "approval",
                         "--hook",
@@ -424,6 +461,7 @@ class DispatchCaoTests(unittest.TestCase):
                 ),
                 provider="mock",
                 reviewer="octocat",
+                model="anthropic/claude-sonnet-4-6",
                 post_mode="approval",
                 inline_comments="false",
                 notification_hook=str(hook),
@@ -436,7 +474,7 @@ class DispatchCaoTests(unittest.TestCase):
                 dispatch_review, "reserve_dispatch_and_issue_authorization", return_value="authorization-token"
             ), mock.patch.object(dispatch_review, "bind_gate_session"), mock.patch.object(
                 dispatch_review, "cao_command", return_value=subprocess.CompletedProcess([], 0, "Session created: review-session\n", "")
-            ), mock.patch.object(dispatch_review.subprocess, "run"):
+            ), mock.patch.object(dispatch_review, "install_agent_profile"), mock.patch.object(dispatch_review.subprocess, "run"):
                 self.assertEqual(
                     dispatch_review.main(
                         [
@@ -454,6 +492,8 @@ class DispatchCaoTests(unittest.TestCase):
                             str(voice),
                             "--provider",
                             "mock",
+                            "--model",
+                            "anthropic/claude-sonnet-4-6",
                             "--post-mode",
                             "approval",
                             "--hook",
