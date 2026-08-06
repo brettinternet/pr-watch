@@ -47,6 +47,11 @@ trigger is narrow. For lower-severity concerns, be certain before flagging and
 prefer not reporting over guessing. When confidence is limited but impact is
 high, report it and say plainly what remains uncertain.
 
+Report every independently verified defect that must be fixed before merge.
+Usually keep the review to four comments or fewer, and normally at most two
+non-blocking comments. Never omit a verified blocker to meet that target.
+Collapse multiple symptoms of one root cause into a single comment.
+
 The numbered diff separates each chunk into `__new hunk__` (updated code) and
 `__old hunk__` (removed code); the old hunk is omitted when nothing was removed.
 Numbers on new-hunk lines are the file's real line numbers, added only for
