@@ -76,8 +76,50 @@ record_terminal_config() {
 }
 
 
+patch_cao_opencode_herdr() {
+  local cao_server_path cao_server_dir cao_python symlink_target
+
+  cao_server_path=$(command -v cao-server 2>/dev/null || true)
+  if [[ -z $cao_server_path ]]; then
+    printf 'Unable to patch CAO OpenCode Herdr delivery: cao-server is not on PATH.\n' >&2
+    return 1
+  fi
+
+  while [[ -L $cao_server_path ]]; do
+    cao_server_dir=$(CDPATH= cd -- "$(dirname -- "$cao_server_path")" && pwd -P) || {
+      printf 'Unable to resolve the cao-server executable path.\n' >&2
+      return 1
+    }
+    symlink_target=$(readlink "$cao_server_path") || {
+      printf 'Unable to resolve the cao-server executable path.\n' >&2
+      return 1
+    }
+    if [[ $symlink_target == /* ]]; then
+      cao_server_path=$symlink_target
+    else
+      cao_server_path=$cao_server_dir/$symlink_target
+    fi
+  done
+
+  cao_server_dir=$(CDPATH= cd -- "$(dirname -- "$cao_server_path")" && pwd -P) || {
+    printf 'Unable to resolve the cao-server executable path.\n' >&2
+    return 1
+  }
+  cao_python=$cao_server_dir/python
+  if [[ ! -x $cao_python ]]; then
+    printf 'Unable to patch CAO OpenCode Herdr delivery: Python interpreter not found beside cao-server (%s).\n' "$cao_python" >&2
+    return 1
+  fi
+  if ! "$cao_python" "$script_dir/patch_cao_opencode_herdr.py"; then
+    printf 'CAO OpenCode Herdr runtime patch failed; refusing to start CAO server.\n' >&2
+    return 1
+  fi
+}
+
+
 start_server() {
   configure_terminal_backend || return
+  patch_cao_opencode_herdr || return
   if probe; then
     if pid_is_alive; then
       if terminal_config_matches; then

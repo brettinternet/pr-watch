@@ -20,10 +20,15 @@ class ServerLauncherTests(unittest.TestCase):
         self.health = self.root / "healthy"
         self.launch = self.root / "launch"
         self.launch_environment = self.root / "launch-environment"
+        self.events = self.root / "events"
         self._executable("curl", "#!/bin/sh\ntest -f \"$FAKE_HEALTH\"\n")
         self._executable(
             "cao-server",
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$FAKE_LAUNCH\"\nprintf '%s|%s\\n' \"${CAO_TERMINAL_BACKEND-}\" \"${CAO_HERDR_SESSION-}\" > \"$FAKE_LAUNCH_ENVIRONMENT\"\ntouch \"$FAKE_HEALTH\"\nexec sleep 30\n",
+            "#!/bin/sh\nprintf 'cao-server\\n' >> \"$FAKE_EVENTS\"\nprintf '%s\\n' \"$*\" > \"$FAKE_LAUNCH\"\nprintf '%s|%s\\n' \"${CAO_TERMINAL_BACKEND-}\" \"${CAO_HERDR_SESSION-}\" > \"$FAKE_LAUNCH_ENVIRONMENT\"\ntouch \"$FAKE_HEALTH\"\nexec sleep 30\n",
+        )
+        self._executable(
+            "python",
+            "#!/bin/sh\nprintf 'patcher:%s\\n' \"$*\" >> \"$FAKE_EVENTS\"\nexit \"${FAKE_PATCH_EXIT:-0}\"\n",
         )
         self._executable("herdr", "#!/bin/sh\nexit 0\n")
         self._executable("trash", "#!/bin/sh\nexec /bin/rm -f \"$@\"\n")
@@ -34,6 +39,7 @@ class ServerLauncherTests(unittest.TestCase):
             "FAKE_HEALTH": str(self.health),
             "FAKE_LAUNCH": str(self.launch),
             "FAKE_LAUNCH_ENVIRONMENT": str(self.launch_environment),
+            "FAKE_EVENTS": str(self.events),
         }
 
     def tearDown(self) -> None:
@@ -64,6 +70,36 @@ class ServerLauncherTests(unittest.TestCase):
             (self.root / "cao-home" / "server-terminal-config").read_text(encoding="utf-8"),
             "backend=herdr\nherdr_session=pr-watch\n",
         )
+
+    def test_patches_runtime_before_creating_server(self) -> None:
+        result = self.run_server("start")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.events.read_text(encoding="utf-8").splitlines(),
+            [f"patcher:{ROOT / 'scripts' / 'patch_cao_opencode_herdr.py'}", "cao-server"],
+        )
+
+    def test_patch_failure_prevents_server_creation(self) -> None:
+        result = self.run_server("start", FAKE_PATCH_EXIT="7")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("runtime patch failed", result.stderr)
+        self.assertFalse(self.launch.exists())
+        self.assertFalse(self.health.exists())
+        self.assertEqual(
+            self.events.read_text(encoding="utf-8").splitlines(),
+            [f"patcher:{ROOT / 'scripts' / 'patch_cao_opencode_herdr.py'}"],
+        )
+
+    def test_missing_runtime_python_prevents_server_creation(self) -> None:
+        (self.bin / "python").unlink()
+
+        result = self.run_server("start")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Python interpreter not found beside cao-server", result.stderr)
+        self.assertFalse(self.launch.exists())
 
     def test_tmux_clears_the_herdr_session(self) -> None:
         result = self.run_server(
