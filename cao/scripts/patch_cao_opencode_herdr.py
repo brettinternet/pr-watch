@@ -45,6 +45,16 @@ PATCHED_RESOLVER = (
     '            return cast(Optional[str], processes[0].get("name"))\n'
 )
 
+# CAO's parser unwraps the outer Herdr result envelope. The process-info
+# payload then lives under ``process_info`` rather than ``pane``.
+EXPECTED_PROCESS_INFO = (
+    '            info = data.get("pane", data) if isinstance(data, dict) else data\n'
+)
+PATCHED_PROCESS_INFO = (
+    '            info = data.get("process_info", data) if isinstance(data, dict) else data\n'
+)
+PATCHED_RESOLVER_V7 = PATCHED_PROCESS_INFO + PATCHED_RESOLVER
+
 # v3 checked the current process before deciding whether to use pane run. That
 # leaves the first message exposed to the process-info race. Keep the old
 # marker so v3 sources can be upgraded strictly, then replace it with v5,
@@ -176,6 +186,9 @@ def _herdr_source_state(source: str) -> str | None:
     patched_condition_count = source.count(PATCHED_CONDITION)
     expected_resolver_count = source.count(EXPECTED_RESOLVER)
     patched_resolver_count = source.count(PATCHED_RESOLVER)
+    expected_process_info_count = source.count(EXPECTED_PROCESS_INFO)
+    patched_process_info_count = source.count(PATCHED_PROCESS_INFO)
+    patched_resolver_v7_count = source.count(PATCHED_RESOLVER_V7)
     expected_send_keys_anchor_count = source.count(EXPECTED_SEND_KEYS_ANCHOR)
     patched_send_keys_anchor_count = source.count(PATCHED_SEND_KEYS_ANCHOR)
     patched_send_keys_anchor_v5_count = source.count(PATCHED_SEND_KEYS_ANCHOR_V5)
@@ -187,6 +200,9 @@ def _herdr_source_state(source: str) -> str | None:
         and patched_condition_count == 0
         and expected_resolver_count == 1
         and patched_resolver_count == 0
+        and expected_process_info_count == 1
+        and patched_process_info_count == 0
+        and patched_resolver_v7_count == 0
         and expected_send_keys_anchor_count == 1
         and patched_send_keys_anchor_count == 0
         and patched_send_keys_anchor_v5_count == 0
@@ -199,6 +215,9 @@ def _herdr_source_state(source: str) -> str | None:
         and patched_condition_count == 1
         and expected_resolver_count == 1
         and patched_resolver_count == 0
+        and expected_process_info_count == 1
+        and patched_process_info_count == 0
+        and patched_resolver_v7_count == 0
         and expected_send_keys_anchor_count == 1
         and patched_send_keys_anchor_count == 0
         and patched_send_keys_anchor_v5_count == 0
@@ -211,6 +230,9 @@ def _herdr_source_state(source: str) -> str | None:
         and patched_condition_count == 1
         and expected_resolver_count == 0
         and patched_resolver_count == 1
+        and expected_process_info_count == 1
+        and patched_process_info_count == 0
+        and patched_resolver_v7_count == 0
         and expected_send_keys_anchor_count == 1
         and patched_send_keys_anchor_count == 0
         and patched_send_keys_anchor_v5_count == 0
@@ -223,6 +245,9 @@ def _herdr_source_state(source: str) -> str | None:
         and patched_condition_count == 1
         and expected_resolver_count == 0
         and patched_resolver_count == 1
+        and expected_process_info_count == 1
+        and patched_process_info_count == 0
+        and patched_resolver_v7_count == 0
         and expected_send_keys_anchor_count == 0
         and patched_send_keys_anchor_count == 1
         and patched_send_keys_anchor_v5_count == 0
@@ -235,6 +260,9 @@ def _herdr_source_state(source: str) -> str | None:
         and patched_condition_count == 1
         and expected_resolver_count == 0
         and patched_resolver_count == 1
+        and expected_process_info_count == 1
+        and patched_process_info_count == 0
+        and patched_resolver_v7_count == 0
         and expected_send_keys_anchor_count == 0
         and patched_send_keys_anchor_count == 0
         and patched_send_keys_anchor_v5_count == 1
@@ -242,6 +270,21 @@ def _herdr_source_state(source: str) -> str | None:
         and opencode_branch_v5_count == 1
     ):
         return "v5"
+    if (
+        expected_condition_count == 0
+        and patched_condition_count == 1
+        and expected_resolver_count == 0
+        and patched_resolver_count == 1
+        and expected_process_info_count == 0
+        and patched_process_info_count == 1
+        and patched_resolver_v7_count == 1
+        and expected_send_keys_anchor_count == 0
+        and patched_send_keys_anchor_count == 0
+        and patched_send_keys_anchor_v5_count == 1
+        and opencode_branch_count == 0
+        and opencode_branch_v5_count == 1
+    ):
+        return "v7"
     return None
 
 
@@ -250,9 +293,9 @@ def _prepare_herdr_source(source: str, path: Path) -> tuple[str, str]:
     if state is None:
         raise PatchError(
             f"unsupported or mixed CAO Herdr source in {path}: "
-            "expected canonical, v1, v2, v3, or v5"
+            "expected canonical, v1, v2, v3, v5, or v7"
         )
-    if state == "v5":
+    if state == "v7":
         return state, source
 
     patched_source = source
@@ -267,8 +310,9 @@ def _prepare_herdr_source(source: str, path: Path) -> tuple[str, str]:
     patched_source = patched_source.replace(
         PATCHED_SEND_KEYS_ANCHOR, PATCHED_SEND_KEYS_ANCHOR_V5, 1
     )
-    if _herdr_source_state(patched_source) != "v5":
-        raise PatchError(f"failed to form v5 CAO Herdr source in {path}")
+    patched_source = patched_source.replace(EXPECTED_PROCESS_INFO, PATCHED_PROCESS_INFO, 1)
+    if _herdr_source_state(patched_source) != "v7":
+        raise PatchError(f"failed to form v7 CAO Herdr source in {path}")
     return state, patched_source
 
 
@@ -351,16 +395,16 @@ def patch_opencode_provider(target: Path | str) -> bool:
 
 
 def patch_herdr_backend(target: Path | str) -> bool:
-    """Upgrade one Herdr source to v5 and return whether it changed.
+    """Upgrade one Herdr source to v7 and return whether it changed.
 
-    The pair-aware entry point used by :func:`main` is
+    The triple-aware entry point used by :func:`main` is
     :func:`patch_cao_sources`; this single-file helper remains useful for
     callers and tests that only need to inspect the backend transformation.
     """
     path = Path(target)
     source = _read_source(path, "CAO Herdr backend")
     state, patched_source = _prepare_herdr_source(source, path)
-    if state == "v5":
+    if state == "v7":
         return False
     _write_source(path, patched_source, "CAO Herdr backend")
     return True
@@ -386,9 +430,9 @@ def patch_cao_sources(
 
     All three source classifications and final-shape validation happen before
     any file is opened for writing. Historical Herdr revisions may be upgraded
-    only with a canonical terminal service and OpenCode provider; a final v5
-    pair may be upgraded only with its canonical provider. The only already
-    patched state is the complete v6 triple.
+    only with a canonical terminal service and OpenCode provider. A v5 or v7
+    Herdr paired with terminal-service v5 may be upgraded with either provider
+    revision. The only already patched state is the complete v7/v5/v6 triple.
     """
     herdr_path = Path(herdr_target)
     terminal_path = Path(terminal_service_target)
@@ -405,10 +449,10 @@ def patch_cao_sources(
         terminal_state == "canonical"
         and herdr_state in {"canonical", "v1", "v2", "v3"}
     )
-    pair_is_v5 = herdr_state == "v5" and terminal_state == "v5"
+    pair_is_v5 = terminal_state == "v5" and herdr_state in {"v5", "v7"}
     triple_is_canonical = pair_is_canonical and opencode_state == "canonical"
-    triple_is_v5_upgrade = pair_is_v5 and opencode_state == "canonical"
-    triple_is_v6 = pair_is_v5 and opencode_state == "v6"
+    triple_is_v5_upgrade = pair_is_v5 and opencode_state in {"canonical", "v6"}
+    triple_is_v6 = herdr_state == "v7" and terminal_state == "v5" and opencode_state == "v6"
     if not (triple_is_canonical or triple_is_v5_upgrade or triple_is_v6):
         raise PatchError(
             "unsupported or mixed CAO Herdr/service/OpenCode triple: "

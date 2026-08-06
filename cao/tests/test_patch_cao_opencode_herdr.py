@@ -27,8 +27,12 @@ class Backend:
 
     def get_pane_current_command(self, session_name, window_name):
         self.process_queries += 1
-        info = {"foreground_processes": self.foreground_processes}
+        result = {
+            "result": {"process_info": {"foreground_processes": self.foreground_processes}}
+        }
+        data = result["result"]
         try:
+            info = data.get("pane", data) if isinstance(data, dict) else data
             processes = info.get("foreground_processes")
             if not processes:
                 return None
@@ -216,6 +220,11 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
             patcher.PATCHED_SEND_KEYS_ANCHOR, patcher.PATCHED_SEND_KEYS_ANCHOR_V5
         )
 
+    def _v7_source(self) -> str:
+        return self._v5_source().replace(
+            patcher.EXPECTED_PROCESS_INFO, patcher.PATCHED_PROCESS_INFO
+        )
+
     def _terminal_v5_source(self) -> str:
         return ORIGINAL_TERMINAL_SOURCE.replace(
             patcher.EXPECTED_TERMINAL_SEND_INPUT, patcher.PATCHED_TERMINAL_SEND_INPUT
@@ -244,7 +253,7 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
         exec(compile(target.read_text(encoding="utf-8"), str(target), "exec"), namespace)
         return namespace
 
-    def test_canonical_triple_patches_to_v6(self) -> None:
+    def test_canonical_triple_patches_to_v7_v6(self) -> None:
         temporary, herdr_target, terminal_target, opencode_target = self._target()
         self.addCleanup(temporary.cleanup)
 
@@ -252,13 +261,13 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
             patcher.patch_cao_sources(herdr_target, terminal_target, opencode_target),
             (True, True, True),
         )
-        self.assertEqual(herdr_target.read_text(encoding="utf-8"), self._v5_source())
+        self.assertEqual(herdr_target.read_text(encoding="utf-8"), self._v7_source())
         self.assertEqual(
             terminal_target.read_text(encoding="utf-8"), self._terminal_v5_source()
         )
         self.assertEqual(opencode_target.read_text(encoding="utf-8"), self._v6_source())
 
-    def test_v5_pair_with_canonical_provider_patches_to_v6(self) -> None:
+    def test_v5_pair_with_canonical_provider_patches_to_v7_v6(self) -> None:
         temporary, herdr_target, terminal_target, opencode_target = self._target(
             self._v5_source(), self._terminal_v5_source()
         )
@@ -266,9 +275,25 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
 
         self.assertEqual(
             patcher.patch_cao_sources(herdr_target, terminal_target, opencode_target),
-            (False, False, True),
+            (True, False, True),
         )
-        self.assertEqual(herdr_target.read_text(encoding="utf-8"), self._v5_source())
+        self.assertEqual(herdr_target.read_text(encoding="utf-8"), self._v7_source())
+        self.assertEqual(
+            terminal_target.read_text(encoding="utf-8"), self._terminal_v5_source()
+        )
+        self.assertEqual(opencode_target.read_text(encoding="utf-8"), self._v6_source())
+
+    def test_v5_herdr_with_v6_pair_upgrades_to_v7(self) -> None:
+        temporary, herdr_target, terminal_target, opencode_target = self._target(
+            self._v5_source(), self._terminal_v5_source(), self._v6_source()
+        )
+        self.addCleanup(temporary.cleanup)
+
+        self.assertEqual(
+            patcher.patch_cao_sources(herdr_target, terminal_target, opencode_target),
+            (True, False, False),
+        )
+        self.assertEqual(herdr_target.read_text(encoding="utf-8"), self._v7_source())
         self.assertEqual(
             terminal_target.read_text(encoding="utf-8"), self._terminal_v5_source()
         )
@@ -286,7 +311,7 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
                     patcher.patch_cao_sources(herdr_target, terminal_target, opencode_target),
                     (True, True, True),
                 )
-                self.assertEqual(herdr_target.read_text(encoding="utf-8"), self._v5_source())
+                self.assertEqual(herdr_target.read_text(encoding="utf-8"), self._v7_source())
                 self.assertEqual(
                     terminal_target.read_text(encoding="utf-8"), self._terminal_v5_source()
                 )
@@ -294,9 +319,9 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
                     opencode_target.read_text(encoding="utf-8"), self._v6_source()
                 )
 
-    def test_v6_triple_is_idempotent(self) -> None:
+    def test_v7_triple_is_idempotent(self) -> None:
         temporary, herdr_target, terminal_target, opencode_target = self._target(
-            self._v5_source(), self._terminal_v5_source(), self._v6_source()
+            self._v7_source(), self._terminal_v5_source(), self._v6_source()
         )
         self.addCleanup(temporary.cleanup)
         before = (
@@ -375,7 +400,7 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
             asyncio.run(provider_type().initialize())
 
     def test_first_delivery_false_flag_uses_atomic_run_without_process_detection(self) -> None:
-        temporary, herdr_target, _, _ = self._target(self._v5_source())
+        temporary, herdr_target, _, _ = self._target(self._v7_source())
         self.addCleanup(temporary.cleanup)
         backend_type = self._backend_type(herdr_target)
         backend = backend_type([])
@@ -397,13 +422,25 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
             ],
         )
 
+    def test_v7_resolver_unwraps_process_info_envelope(self) -> None:
+        temporary, herdr_target, _, _ = self._target(self._v7_source())
+        self.addCleanup(temporary.cleanup)
+        backend_type = self._backend_type(herdr_target)
+        backend = backend_type([{"name": "sidecar"}, {"name": "opencode"}])
+
+        self.assertEqual(
+            backend.get_pane_current_command("session", "window"), "opencode"
+        )
+        self.assertEqual(backend.process_queries, 1)
+
     def test_true_flag_with_detected_opencode_stays_atomic(self) -> None:
-        temporary, herdr_target, _, _ = self._target(self._v5_source())
+        temporary, herdr_target, _, _ = self._target(self._v7_source())
         self.addCleanup(temporary.cleanup)
         backend_type = self._backend_type(herdr_target)
         backend = backend_type([{"name": "sidecar"}, {"name": "opencode"}])
 
         backend.send_keys("session", "window", "review", force_bracketed_paste=True)
+        self.assertEqual(backend.process_queries, 1)
 
         self.assertEqual(
             backend.calls,
@@ -414,7 +451,7 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
         )
 
     def test_non_opencode_true_flag_stays_bracketed(self) -> None:
-        temporary, herdr_target, _, _ = self._target(self._v5_source())
+        temporary, herdr_target, _, _ = self._target(self._v7_source())
         self.addCleanup(temporary.cleanup)
         backend_type = self._backend_type(herdr_target)
         backend = backend_type([{"name": "claude"}])
