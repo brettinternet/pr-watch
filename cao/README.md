@@ -44,14 +44,22 @@ The dashboard is `http://localhost:${CAO_SERVER_PORT:-9889}`. It is observabilit
 PR_WATCH_PROVIDER=opencode
 ```
 
-Set either optional model value in `cao/.env` to pin that agent type; leave it empty (the default) to let its provider select its currently active model:
+Set an optional model value in `cao/.env` to pin that agent type; leave it empty (the default) to let its provider select its currently active model. With `opencode`, the model must be an exact `provider/model` value from `opencode models`.
+
+OpenCode effort is a separate variant, not a colon suffix on the model. It requires an explicit corresponding model. `high` and `max` are common variants; available variants depend on the model and provider.
 
 ```dotenv
-PR_WATCH_REVIEW_MODEL=
+PR_WATCH_REVIEW_MODEL=anthropic/claude-sonnet-4-6
+PR_WATCH_REVIEW_EFFORT=high
+PR_WATCH_REVIEW_ESCALATION_MODEL=anthropic/claude-opus-4-6
+PR_WATCH_REVIEW_ESCALATION_EFFORT=max
 PR_WATCH_BABYSIT_MODEL=
+PR_WATCH_BABYSIT_EFFORT=
+PR_WATCH_BABYSIT_ESCALATION_MODEL=
+PR_WATCH_BABYSIT_ESCALATION_EFFORT=
 ```
 
-`--model` overrides the corresponding value for one `review` or `babysit` command.
+Effort settings require `PR_WATCH_PROVIDER=opencode`; CAO's other providers do not receive an OpenCode variant. `--model`, `--effort`, `--escalation-model`, and `--escalation-effort` override the corresponding values for one `review` or `babysit` command.
 
 CAO maps these public names to its provider values:
 

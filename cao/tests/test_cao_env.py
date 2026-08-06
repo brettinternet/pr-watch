@@ -138,7 +138,7 @@ class CaoEnvironmentTests(unittest.TestCase):
 
         self.assertEqual(run.call_args.args[0], ["cao-server", "--port", "9889"])
 
-    def test_install_agent_profile_materializes_optional_model(self) -> None:
+    def test_install_agent_profile_materializes_optional_model_and_effort(self) -> None:
         installed_profiles: list[str] = []
         installed_commands: list[list[str]] = []
 
@@ -148,12 +148,22 @@ class CaoEnvironmentTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0, "", "")
 
         with mock.patch.object(cao_env, "cao_command", side_effect=capture):
-            cao_env.install_agent_profile("pr-watch-reviewer", "opencode_cli", "anthropic/claude-sonnet-4-6")
+            cao_env.install_agent_profile(
+                "pr-watch-reviewer", "opencode_cli", "anthropic/claude-sonnet-4-6", "high"
+            )
             cao_env.install_agent_profile("pr-watch-babysitter", "opencode_cli")
 
         self.assertIn('model: "anthropic/claude-sonnet-4-6"', installed_profiles[0])
+        self.assertIn('variant: "high"', installed_profiles[0])
         self.assertNotIn("model:", installed_profiles[1])
+        self.assertNotIn("variant:", installed_profiles[1])
         self.assertTrue(all(["--provider", "opencode_cli"] == command[-2:] for command in installed_commands))
+
+    def test_install_agent_profile_rejects_effort_without_opencode_model(self) -> None:
+        with self.assertRaisesRegex(ValueError, "explicit model"):
+            cao_env.install_agent_profile("pr-watch-reviewer", "opencode_cli", effort="high")
+        with self.assertRaisesRegex(ValueError, "opencode provider"):
+            cao_env.install_agent_profile("pr-watch-reviewer", "claude_code", "sonnet", "high")
 
     def test_install_agent_profile_reports_command_failure(self) -> None:
         with mock.patch.object(cao_env, "cao_command", side_effect=FileNotFoundError("cao")):

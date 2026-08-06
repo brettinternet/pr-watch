@@ -152,10 +152,17 @@ def cao_command(args: Sequence[str], **kwargs: Any) -> subprocess.CompletedProce
     return subprocess.run(command, env=environment, **kwargs)
 
 
-def install_agent_profile(profile_name: str, provider: str, model: str = "") -> None:
-    """Install a profile for a provider, optionally overriding its model."""
+def install_agent_profile(
+    profile_name: str, provider: str, model: str = "", effort: str = ""
+) -> None:
+    """Install a profile with an optional model and OpenCode effort variant."""
     source = cao_root() / "agents" / f"{profile_name}.md"
     normalized_model = model.strip()
+    normalized_effort = effort.strip()
+    if normalized_effort and not normalized_model:
+        raise ValueError("An effort setting requires an explicit model.")
+    if normalized_effort and provider != "opencode_cli":
+        raise ValueError("Effort settings require the opencode provider.")
     if not normalized_model:
         _install_profile(source, profile_name, provider)
         return
@@ -164,8 +171,11 @@ def install_agent_profile(profile_name: str, provider: str, model: str = "") -> 
     match = re.match(r"\A---\n(?P<metadata>.*?)^---\n", source_text, re.DOTALL | re.MULTILINE)
     if match is None:
         raise ValueError(f"CAO profile {profile_name!r} has no YAML front matter")
-    metadata = re.sub(r"^model:.*\n", "", match.group("metadata"), flags=re.MULTILINE)
-    materialized = f"---\n{metadata}model: {json.dumps(normalized_model)}\n---\n{source_text[match.end():]}"
+    metadata = re.sub(r"^(?:model|variant):.*\n", "", match.group("metadata"), flags=re.MULTILINE)
+    overrides = f"model: {json.dumps(normalized_model)}\n"
+    if normalized_effort:
+        overrides += f"variant: {json.dumps(normalized_effort)}\n"
+    materialized = f"---\n{metadata}{overrides}---\n{source_text[match.end():]}"
     with tempfile.TemporaryDirectory() as directory:
         profile = Path(directory) / source.name
         profile.write_text(materialized, encoding="utf-8")

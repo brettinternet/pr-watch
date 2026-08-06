@@ -68,9 +68,11 @@ Options:
   --voice-instructions TEXT Additional voice instructions (PR_WATCH_VOICE_INSTRUCTIONS)
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH              Executable notification hook
-  --provider NAME          opencode, claude, codex, or mock (default: opencode)
+  --provider NAME          opencode, claude, codex, or mock (PR_WATCH_PROVIDER; default: opencode)
   --model MODEL            Override the babysitter model (PR_WATCH_BABYSIT_MODEL; default: provider active model)
+  --effort LEVEL           OpenCode babysitter effort variant (PR_WATCH_BABYSIT_EFFORT; requires --model)
   --escalation-model MODEL Model for escalated consults (PR_WATCH_BABYSIT_ESCALATION_MODEL; default: escalation disabled)
+  --escalation-effort LEVEL OpenCode consultant effort variant (PR_WATCH_BABYSIT_ESCALATION_EFFORT; requires --escalation-model)
   --state-dir PATH         Local state (default: cao/.pr-watch/owned-prs)
   --head-oid OID           Initial PR head for durable dispatch evidence
   --repo OWNER/REPO        Authorize this repository for this dispatch
@@ -94,7 +96,9 @@ def parse_args(argv: list[str]) -> tuple[dict[str, Any] | None, int]:
         "hook": os.environ.get("PR_WATCH_HOOK", ""),
         "provider": os.environ.get("PR_WATCH_PROVIDER") or "opencode",
         "model": os.environ.get("PR_WATCH_BABYSIT_MODEL", ""),
+        "effort": os.environ.get("PR_WATCH_BABYSIT_EFFORT", ""),
         "escalation_model": os.environ.get("PR_WATCH_BABYSIT_ESCALATION_MODEL", ""),
+        "escalation_effort": os.environ.get("PR_WATCH_BABYSIT_ESCALATION_EFFORT", ""),
         "state_dir": os.environ.get("PR_WATCH_BABYSIT_STATE_DIR") or str(default_state_dir("owned-prs")),
         "head_oid": os.environ.get("PR_WATCH_HEAD_OID", ""),
         "repository": os.environ.get("PR_WATCH_REPOSITORY", ""),
@@ -106,7 +110,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, Any] | None, int]:
         "--pr": "pr_url", "--reviewer": "reviewer", "--instructions": "instructions",
         "--instructions-file": "instructions_file", "--voice-instructions": "voice_instructions",
         "--voice-instructions-file": "voice_instructions_file", "--hook": "hook", "--provider": "provider",
-        "--model": "model", "--escalation-model": "escalation_model", "--state-dir": "state_dir",
+        "--model": "model", "--effort": "effort", "--escalation-model": "escalation_model", "--escalation-effort": "escalation_effort", "--state-dir": "state_dir",
         "--head-oid": "head_oid", "--repo": "repository", "--org": "organization", "--user": "user",
     }
     cli_scope = ""
@@ -199,9 +203,16 @@ def main(argv: list[str]) -> int:
     provider = str(values["provider"])
     try:
         cao_provider = map_provider(provider)
-        install_agent_profile("pr-watch-babysitter", cao_provider, str(values["model"]))
-        if str(values["escalation_model"]).strip():
-            install_agent_profile("pr-watch-consultant", cao_provider)
+        install_agent_profile(
+            "pr-watch-babysitter", cao_provider, str(values["model"]), str(values["effort"])
+        )
+        if str(values["escalation_model"]).strip() or str(values["escalation_effort"]).strip():
+            install_agent_profile(
+                "pr-watch-consultant",
+                cao_provider,
+                str(values["escalation_model"]),
+                str(values["escalation_effort"]),
+            )
     except (RuntimeError, ValueError) as error:
         return fail(str(error), 1)
     head_oid = str(values["head_oid"])
@@ -214,7 +225,7 @@ def main(argv: list[str]) -> int:
             pass
     if not head_oid:
         return fail("Babysitting requires a PR head OID (--head-oid or a successful gh pr view).")
-    dispatch_policy_hash = policy_hash(profile="pr-watch-babysitter", instructions=str(values["instructions"]), provider=provider, model=str(values["model"]).strip(), escalation_model=str(values["escalation_model"]).strip(), reviewer=reviewer, notification_hook=hook, notification_methods=notification_methods)
+    dispatch_policy_hash = policy_hash(profile="pr-watch-babysitter", instructions=str(values["instructions"]), provider=provider, model=str(values["model"]).strip(), effort=str(values["effort"]).strip(), escalation_model=str(values["escalation_model"]).strip(), escalation_effort=str(values["escalation_effort"]).strip(), reviewer=reviewer, notification_hook=hook, notification_methods=notification_methods)
     record: dict[str, Any] = {"timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "watcher_type": "owned-prs", "pr_url": pr_url, "head_oid": head_oid, "policy_hash": dispatch_policy_hash, "reviewer": reviewer, "state_dir": str(state_dir), "notification_hook": hook, "notification_methods": notification_methods}
     workdir = checkouts_root() / work_directory_name(pr_url, head_oid)
     workdir.mkdir(parents=True, exist_ok=True)

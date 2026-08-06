@@ -48,8 +48,10 @@ Options:
   --hook PATH                Executable notification hook (PR_WATCH_HOOK)
   --provider NAME            opencode, claude, codex, or mock (PR_WATCH_PROVIDER; default: opencode)
   --model MODEL             Override the babysitter model (PR_WATCH_BABYSIT_MODEL; default: provider active model)
-  --escalation-model MODEL Model for escalated consults (PR_WATCH_BABYSIT_ESCALATION_MODEL; default: escalation disabled)
-  --state-dir PATH           Local state (default: cao/.pr-watch/owned-prs)
+  --effort LEVEL            OpenCode babysitter effort variant (PR_WATCH_BABYSIT_EFFORT; requires --model)
+  --escalation-model MODEL  Model for escalated consults (PR_WATCH_BABYSIT_ESCALATION_MODEL; default: escalation disabled)
+  --escalation-effort LEVEL OpenCode consultant effort variant (PR_WATCH_BABYSIT_ESCALATION_EFFORT; requires --escalation-model)
+  --state-dir PATH          Local state (default: cao/.pr-watch/owned-prs)
   --limit NUMBER           Maximum PRs per poll (PR_WATCH_LIMIT; default: 30)
   --max-dispatches NUMBER  Maximum new babysitters per poll (PR_WATCH_MAX_DISPATCHES; default: 1)
   -h, --help                 Show this help
@@ -78,7 +80,9 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         "hook": env_default("PR_WATCH_HOOK"),
         "provider": env_default("PR_WATCH_PROVIDER", "opencode"),
         "model": env_default("PR_WATCH_BABYSIT_MODEL"),
+        "effort": env_default("PR_WATCH_BABYSIT_EFFORT"),
         "escalation_model": env_default("PR_WATCH_BABYSIT_ESCALATION_MODEL"),
+        "escalation_effort": env_default("PR_WATCH_BABYSIT_ESCALATION_EFFORT"),
         "state_dir": env_default("PR_WATCH_BABYSIT_STATE_DIR", str(default_state_dir("owned-prs"))),
         "limit": env_default("PR_WATCH_LIMIT", "30"),
         "max_dispatches": env_default("PR_WATCH_MAX_DISPATCHES", "1"),
@@ -97,7 +101,9 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         "--hook": "hook",
         "--provider": "provider",
         "--model": "model",
+        "--effort": "effort",
         "--escalation-model": "escalation_model",
+        "--escalation-effort": "escalation_effort",
         "--state-dir": "state_dir",
         "--limit": "limit",
         "--max-dispatches": "max_dispatches",
@@ -232,7 +238,9 @@ class OwnedPRWatcher(PollingWatcher):
                 ),
                 provider=str(config["provider"]),
                 model=str(config.get("model", "")).strip(),
+                effort=str(config.get("effort", "")).strip(),
                 escalation_model=str(config.get("escalation_model", "")).strip(),
+                escalation_effort=str(config.get("escalation_effort", "")).strip(),
                 reviewer=str(config["reviewer"]),
                 notification_hook=str(config.get("hook", "")),
                 notification_methods=str(config.get("notification_methods", "")),
@@ -329,7 +337,7 @@ class OwnedPRWatcher(PollingWatcher):
             if self.already_dispatched(pr_url, head_oid):
                 continue
             self.record_event("discovered", pr_url, head_oid)
-            args = ["--pr", pr_url, "--reviewer", str(self.config["reviewer"]), "--instructions", str(self.config["instructions"]), "--voice-instructions", str(self.config.get("voice_instructions_inline", "")), "--voice-instructions-file", str(self.config.get("voice_instructions_file", DEFAULT_VOICE_INSTRUCTIONS_FILE)), "--provider", str(self.config["provider"]), "--model", str(self.config["model"]), "--escalation-model", str(self.config["escalation_model"]), "--state-dir", str(self.state_dir), "--head-oid", head_oid]
+            args = ["--pr", pr_url, "--reviewer", str(self.config["reviewer"]), "--instructions", str(self.config["instructions"]), "--voice-instructions", str(self.config.get("voice_instructions_inline", "")), "--voice-instructions-file", str(self.config.get("voice_instructions_file", DEFAULT_VOICE_INSTRUCTIONS_FILE)), "--provider", str(self.config["provider"]), "--model", str(self.config["model"]), "--effort", str(self.config["effort"]), "--escalation-model", str(self.config["escalation_model"]), "--escalation-effort", str(self.config["escalation_effort"]), "--state-dir", str(self.state_dir), "--head-oid", head_oid]
             if self.config["all_repositories"]:
                 args.append("--all-repositories")
             elif self.config["repository"]:
@@ -342,7 +350,7 @@ class OwnedPRWatcher(PollingWatcher):
                 args += ["--hook", str(self.config["hook"])]
             self.announce_dispatch("babysitter", pr_url)
             dispatch_environment = dict(os.environ)
-            for name in ("PR_WATCH_BABYSIT_INSTRUCTIONS", "PR_WATCH_BABYSIT_INSTRUCTIONS_FILE", "PR_WATCH_VOICE_INSTRUCTIONS", "PR_WATCH_VOICE_INSTRUCTIONS_FILE", "PR_WATCH_BABYSIT_MODEL", "PR_WATCH_BABYSIT_ESCALATION_MODEL"):
+            for name in ("PR_WATCH_BABYSIT_INSTRUCTIONS", "PR_WATCH_BABYSIT_INSTRUCTIONS_FILE", "PR_WATCH_VOICE_INSTRUCTIONS", "PR_WATCH_VOICE_INSTRUCTIONS_FILE", "PR_WATCH_BABYSIT_MODEL", "PR_WATCH_BABYSIT_EFFORT", "PR_WATCH_BABYSIT_ESCALATION_MODEL", "PR_WATCH_BABYSIT_ESCALATION_EFFORT"):
                 dispatch_environment.pop(name, None)
             result = self.run_command([str(cao_root() / "scripts" / "dispatch-babysit.sh")] + args, env=dispatch_environment)
             if result.returncode:

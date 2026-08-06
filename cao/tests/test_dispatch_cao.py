@@ -88,13 +88,19 @@ class DispatchCaoTests(unittest.TestCase):
             os.environ,
             {
                 "PR_WATCH_REVIEW_MODEL": "openai/gpt-5.4",
+                "PR_WATCH_REVIEW_EFFORT": "medium",
                 "PR_WATCH_REVIEW_ESCALATION_MODEL": "anthropic/claude-opus-4-6",
+                "PR_WATCH_REVIEW_ESCALATION_EFFORT": "max",
                 "PR_WATCH_BABYSIT_MODEL": "anthropic/claude-sonnet-4-6",
+                "PR_WATCH_BABYSIT_EFFORT": "high",
                 "PR_WATCH_BABYSIT_ESCALATION_MODEL": "anthropic/claude-opus-4-6",
+                "PR_WATCH_BABYSIT_ESCALATION_EFFORT": "max",
             },
             clear=True,
         ):
-            review_values, review_code = dispatch_review.parse_args(["--model", "openai/gpt-5.5"])
+            review_values, review_code = dispatch_review.parse_args(
+                ["--model", "openai/gpt-5.5", "--effort", "high"]
+            )
             babysit_values, babysit_code = dispatch_babysit.parse_args([])
 
         self.assertEqual(review_code, 0)
@@ -102,9 +108,13 @@ class DispatchCaoTests(unittest.TestCase):
         assert review_values is not None
         assert babysit_values is not None
         self.assertEqual(review_values["model"], "openai/gpt-5.5")
+        self.assertEqual(review_values["effort"], "high")
         self.assertEqual(review_values["escalation_model"], "anthropic/claude-opus-4-6")
-        self.assertEqual(babysit_values["escalation_model"], "anthropic/claude-opus-4-6")
+        self.assertEqual(review_values["escalation_effort"], "max")
         self.assertEqual(babysit_values["model"], "anthropic/claude-sonnet-4-6")
+        self.assertEqual(babysit_values["effort"], "high")
+        self.assertEqual(babysit_values["escalation_model"], "anthropic/claude-opus-4-6")
+        self.assertEqual(babysit_values["escalation_effort"], "max")
 
 
     def test_review_launch_uses_fixed_profile_provider_workdir_and_records_session(self) -> None:
@@ -160,8 +170,8 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertEqual(
                 install.call_args_list,
                 [
-                    mock.call("pr-watch-reviewer", "mock_cli", "openai/gpt-5.4"),
-                    mock.call("pr-watch-consultant", "mock_cli"),
+                    mock.call("pr-watch-reviewer", "mock_cli", "openai/gpt-5.4", ""),
+                    mock.call("pr-watch-consultant", "mock_cli", "anthropic/claude-opus-4-6", ""),
                 ],
             )
             command = launch.call_args.args[0]
@@ -337,7 +347,7 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertIn("request-review-approval.sh", message)
             self.assertIn("notify.sh --event reviewed", message)
             self.assertIn("Escalation model: none", message)
-            install.assert_called_once_with("pr-watch-reviewer", "mock_cli", "")
+            install.assert_called_once_with("pr-watch-reviewer", "mock_cli", "", "")
     def test_babysit_dispatch_writes_context_and_pinned_checkout_into_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
             fixture_root = Path(fixture)
@@ -375,8 +385,8 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertEqual(
                 install.call_args_list,
                 [
-                    mock.call("pr-watch-babysitter", "claude_code", ""),
-                    mock.call("pr-watch-consultant", "claude_code"),
+                    mock.call("pr-watch-babysitter", "claude_code", "", ""),
+                    mock.call("pr-watch-consultant", "claude_code", "anthropic/claude-opus-4-6", ""),
                 ],
             )
             command = launch.call_args.args[0]
@@ -448,7 +458,7 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertIn(f"--hook {shlex.quote(str(hook))}", message)
             self.assertIn('--methods "hook"', message)
             self.assertIn("Escalation model: none", message)
-            install.assert_called_once_with("pr-watch-babysitter", "mock_cli", "")
+            install.assert_called_once_with("pr-watch-babysitter", "mock_cli", "", "")
 
     def test_babysit_checkout_failure_records_failed_dispatch_without_launching(self) -> None:
         self.babysit_checkout.side_effect = RuntimeError("checkout failed")
@@ -512,16 +522,20 @@ class DispatchCaoTests(unittest.TestCase):
                         "Task.",
                         "--instructions-file",
                         str(task),
-                        "--voice-instructions",
-                        "Override.",
-                        "--voice-instructions-file",
-                        str(voice),
                         "--provider",
                         "mock",
                         "--model",
                         "openai/gpt-5.4",
+                        "--effort",
+                        "high",
                         "--escalation-model",
                         "anthropic/claude-opus-4-6",
+                        "--escalation-effort",
+                        "max",
+                        "--voice-instructions",
+                        "Override.",
+                        "--voice-instructions-file",
+                        str(voice),
                         "--hook",
                         str(hook),
                         "--state-dir",
@@ -538,7 +552,9 @@ class DispatchCaoTests(unittest.TestCase):
                 ),
                 provider="mock",
                 model="openai/gpt-5.4",
+                effort="high",
                 escalation_model="anthropic/claude-opus-4-6",
+                escalation_effort="max",
                 reviewer="octocat",
                 post_mode="",
                 inline_comments="",
@@ -561,18 +577,22 @@ class DispatchCaoTests(unittest.TestCase):
                             "@octocat",
                             "--instructions",
                             "Task.",
+                            "--provider",
+                            "mock",
+                            "--model",
+                            "openai/gpt-5.4",
+                            "--effort",
+                            "high",
+                            "--escalation-model",
+                            "anthropic/claude-opus-4-6",
+                            "--escalation-effort",
+                            "max",
                             "--instructions-file",
                             str(task),
                             "--voice-instructions",
                             "Override.",
                             "--voice-instructions-file",
                             str(voice),
-                            "--provider",
-                            "mock",
-                            "--model",
-                            "openai/gpt-5.4",
-                            "--escalation-model",
-                            "anthropic/claude-opus-4-6",
                             "--head-oid",
                             "head-seven",
                             "--hook",
@@ -620,8 +640,12 @@ class DispatchCaoTests(unittest.TestCase):
                         "mock",
                         "--model",
                         "anthropic/claude-sonnet-4-6",
+                        "--effort",
+                        "high",
                         "--escalation-model",
                         "anthropic/claude-opus-4-6",
+                        "--escalation-effort",
+                        "max",
                         "--post-mode",
                         "approval",
                         "--hook",
@@ -643,7 +667,9 @@ class DispatchCaoTests(unittest.TestCase):
                 provider="mock",
                 reviewer="octocat",
                 model="anthropic/claude-sonnet-4-6",
+                effort="high",
                 escalation_model="anthropic/claude-opus-4-6",
+                escalation_effort="max",
                 post_mode="approval",
                 inline_comments="false",
                 notification_hook=str(hook),
@@ -676,8 +702,12 @@ class DispatchCaoTests(unittest.TestCase):
                             "mock",
                             "--model",
                             "anthropic/claude-sonnet-4-6",
+                            "--effort",
+                            "high",
                             "--escalation-model",
                             "anthropic/claude-opus-4-6",
+                            "--escalation-effort",
+                            "max",
                             "--post-mode",
                             "approval",
                             "--hook",

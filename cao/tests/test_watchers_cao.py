@@ -157,6 +157,10 @@ class WatchersCaoTests(unittest.TestCase):
                 "PR_WATCH_REVIEW_INSTRUCTIONS_FILE": "inherited-task.md",
                 "PR_WATCH_VOICE_INSTRUCTIONS": "inherited voice instructions",
                 "PR_WATCH_VOICE_INSTRUCTIONS_FILE": "inherited-voice.md",
+                "PR_WATCH_REVIEW_MODEL": "openai/gpt-5.6-terra",
+                "PR_WATCH_REVIEW_EFFORT": "high",
+                "PR_WATCH_REVIEW_ESCALATION_MODEL": "openai/gpt-5.6-terra",
+                "PR_WATCH_REVIEW_ESCALATION_EFFORT": "max",
             }
             with mock.patch.dict(os.environ, inherited_instructions), mock.patch.object(
                 watch_review_requests, "cao_root", return_value=Path(fixture)
@@ -171,6 +175,10 @@ class WatchersCaoTests(unittest.TestCase):
                 "PR_WATCH_REVIEW_INSTRUCTIONS_FILE",
                 "PR_WATCH_VOICE_INSTRUCTIONS",
                 "PR_WATCH_VOICE_INSTRUCTIONS_FILE",
+                "PR_WATCH_REVIEW_MODEL",
+                "PR_WATCH_REVIEW_EFFORT",
+                "PR_WATCH_REVIEW_ESCALATION_MODEL",
+                "PR_WATCH_REVIEW_ESCALATION_EFFORT",
             ):
                 self.assertNotIn(name, dispatch_environment)
             events = [json.loads(line) for line in (Path(state) / "events.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -200,6 +208,10 @@ class WatchersCaoTests(unittest.TestCase):
                 "PR_WATCH_BABYSIT_INSTRUCTIONS_FILE": "inherited-task.md",
                 "PR_WATCH_VOICE_INSTRUCTIONS": "inherited voice instructions",
                 "PR_WATCH_VOICE_INSTRUCTIONS_FILE": "inherited-voice.md",
+                "PR_WATCH_BABYSIT_MODEL": "openai/gpt-5.6-terra",
+                "PR_WATCH_BABYSIT_EFFORT": "high",
+                "PR_WATCH_BABYSIT_ESCALATION_MODEL": "openai/gpt-5.6-terra",
+                "PR_WATCH_BABYSIT_ESCALATION_EFFORT": "max",
             }
             with mock.patch.dict(os.environ, inherited_instructions), mock.patch.object(
                 watch_owned_prs, "cao_root", return_value=Path(fixture)
@@ -211,6 +223,10 @@ class WatchersCaoTests(unittest.TestCase):
                 "PR_WATCH_BABYSIT_INSTRUCTIONS_FILE",
                 "PR_WATCH_VOICE_INSTRUCTIONS",
                 "PR_WATCH_VOICE_INSTRUCTIONS_FILE",
+                "PR_WATCH_BABYSIT_MODEL",
+                "PR_WATCH_BABYSIT_EFFORT",
+                "PR_WATCH_BABYSIT_ESCALATION_MODEL",
+                "PR_WATCH_BABYSIT_ESCALATION_EFFORT",
             ):
                 self.assertNotIn(name, dispatch_environment)
             self.assertIn("--all-repositories", run.call_args_list[-1].args[0])
