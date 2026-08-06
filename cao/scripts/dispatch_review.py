@@ -92,12 +92,17 @@ def materialize_checkout(pr_url: str, head_oid: str, workdir: Path) -> Path:
     if repo_dir.exists():
         if not (repo_dir / ".git").exists():
             raise RuntimeError(f"Reviewer checkout path is not a Git repository: {repo_dir}")
+        status = _run_checked(["git", "-C", str(repo_dir), "status", "--porcelain"], "Could not inspect reviewer checkout")
+        if status.stdout.strip():
+            raise RuntimeError("Reviewer checkout is not clean")
         try:
             current = _run_checked(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], "Could not read reviewer checkout HEAD")
         except RuntimeError:
             current = None
         if current is not None and current.stdout.strip() == head_oid:
-            return repo_dir
+            branch = _run_checked(["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"], "Could not inspect reviewer checkout branch")
+            if branch.stdout.strip() == "HEAD":
+                return repo_dir
     else:
         _run_checked(
             ["git", "clone", "--filter=blob:none", "--no-checkout", f"https://github.com/{owner}/{repository}.git", str(repo_dir)],
@@ -480,7 +485,7 @@ def main(argv: list[str]) -> int:
         repo_dir = materialize_checkout(pr_url, head_oid, workdir)
         write_review_context(pr_url, workdir)
         diff_file = write_numbered_diff(pr_url, workdir)
-    except RuntimeError as exc:
+    except (RuntimeError, SafetyError) as exc:
         failed_record(state_dir, timestamp, pr_url, head_oid, dispatch_policy_hash, str(exc))
         print(f"CAO dispatch failed for {pr_url}: {exc}", file=sys.stderr)
         return 1

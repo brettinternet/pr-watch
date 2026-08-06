@@ -224,6 +224,24 @@ class DispatchCaoTests(unittest.TestCase):
             records = [json.loads(line) for line in (Path(state) / "events.jsonl").read_text().splitlines()]
             self.assertEqual(records[-1]["error"], "clone failed")
 
+    def test_diff_evidence_failure_records_failed_dispatch_without_launching_reviewer(self) -> None:
+        with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
+            fixture_root = Path(fixture)
+            with mock.patch.dict(os.environ, {"PR_WATCH_REPOSITORY": "acme/widgets"}, clear=True), mock.patch.object(
+                dispatch_review, "cao_root", return_value=fixture_root
+            ), mock.patch.object(dispatch_review, "compose_instructions", return_value="instructions"), mock.patch.object(
+                dispatch_review, "reserve_dispatch_and_issue_authorization", return_value="authorization-token"
+            ), mock.patch.object(dispatch_review, "write_numbered_diff", side_effect=dispatch_review.SafetyError("bad diff response")), mock.patch.object(
+                dispatch_review, "cao_command"
+            ) as launch, mock.patch.object(dispatch_review, "install_agent_profile"):
+                self.assertEqual(
+                    dispatch_review.main(["--pr", PR, "--repo", "acme/widgets", "--head-oid", "head-seven", "--state-dir", state]),
+                    1,
+                )
+            launch.assert_not_called()
+            records = [json.loads(line) for line in (Path(state) / "events.jsonl").read_text().splitlines()]
+            self.assertEqual(records[-1]["error"], "bad diff response")
+
     def test_materialize_checkout_pins_authorized_head_and_reuses_matching_head(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             workdir = Path(directory)
@@ -241,9 +259,27 @@ class DispatchCaoTests(unittest.TestCase):
             )
             self.assertEqual(run.call_args_list[1].args[0], ["git", "-C", str(workdir / "repo"), "fetch", "--filter=blob:none", "origin", "head-seven"])
             (workdir / "repo" / ".git").mkdir(parents=True)
-            with mock.patch.object(dispatch_review, "_run_checked", return_value=success) as reuse:
+            clean = subprocess.CompletedProcess([], 0, "", "")
+            detached = subprocess.CompletedProcess([], 0, "HEAD\n", "")
+            with mock.patch.object(dispatch_review, "_run_checked", side_effect=[clean, success, detached]) as reuse:
                 self.assertEqual(self.real_materialize_checkout(PR, "head-seven", workdir), workdir / "repo")
-            reuse.assert_called_once_with(["git", "-C", str(workdir / "repo"), "rev-parse", "HEAD"], "Could not read reviewer checkout HEAD")
+            self.assertEqual(reuse.call_args_list[0].args[0], ["git", "-C", str(workdir / "repo"), "status", "--porcelain"])
+            self.assertEqual(reuse.call_args_list[-1].args[0], ["git", "-C", str(workdir / "repo"), "rev-parse", "--abbrev-ref", "HEAD"])
+
+    def test_materialize_checkout_refreshes_attached_head_and_rejects_dirty_reuse(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workdir = Path(directory)
+            repo_dir = workdir / "repo"
+            (repo_dir / ".git").mkdir(parents=True)
+            clean = subprocess.CompletedProcess([], 0, "", "")
+            head = subprocess.CompletedProcess([], 0, "head-seven\n", "")
+            attached = subprocess.CompletedProcess([], 0, "main\n", "")
+            with mock.patch.object(dispatch_review, "_run_checked", side_effect=[clean, head, attached, clean, clean, head]):
+                self.real_materialize_checkout(PR, "head-seven", workdir)
+            dirty = subprocess.CompletedProcess([], 0, " M file.py\n", "")
+            with mock.patch.object(dispatch_review, "_run_checked", return_value=dirty):
+                with self.assertRaisesRegex(RuntimeError, "not clean"):
+                    self.real_materialize_checkout(PR, "head-seven", workdir)
 
     def test_review_context_writes_intent_and_threads_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

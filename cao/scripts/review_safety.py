@@ -350,7 +350,7 @@ def posted_fingerprints(pr_url: str) -> set[str]:
     repository, number = canonical.removeprefix("https://github.com/").split("/pull/", 1)
     try:
         result = subprocess.run(
-            ["gh", "api", "--paginate", f"repos/{repository}/pulls/{number}/comments"],
+            ["gh", "api", "--paginate", "--slurp", f"repos/{repository}/pulls/{number}/comments"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -361,15 +361,16 @@ def posted_fingerprints(pr_url: str) -> set[str]:
     if result.returncode:
         raise SafetyError(result.stderr.strip() or "Could not read posted review comments")
     try:
-        comments = json.loads(result.stdout)
+        pages = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise SafetyError("GitHub returned malformed posted review comments") from exc
-    if not isinstance(comments, list):
+    if not isinstance(pages, list) or not all(isinstance(page, list) and all(isinstance(comment, dict) for comment in page) for page in pages):
         raise SafetyError("GitHub returned malformed posted review comments")
     return {
         marker
-        for comment in comments
-        if isinstance(comment, dict) and isinstance(body := comment.get("body"), str)
+        for page in pages
+        for comment in page
+        if isinstance(body := comment.get("body"), str)
         for marker in DEDUP_MARKER.findall(body)
     }
 

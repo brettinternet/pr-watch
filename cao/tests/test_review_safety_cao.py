@@ -198,6 +198,24 @@ class ReviewSafetyCaoTests(unittest.TestCase):
         }
         self.assertEqual(rendered_right, right)
 
+    def test_addition_only_hunks_omit_old_section(self) -> None:
+        rendered = pr_diff.render_numbered_patch("src/added.py", "@@ -1,2 +1,3 @@\n context\n+added\n context_two\n")
+        self.assertIn("__new hunk__", rendered)
+        self.assertNotIn("__old hunk__", rendered)
+
+    def test_patch_anchors_preserve_literal_plus_and_minus_prefixes(self) -> None:
+        patch = "@@ -1 +1 @@\n---literal\n+++literal\n"
+        self.assertEqual(pr_diff.patch_anchors(patch), ({1}, {1}))
+        rendered = pr_diff.render_numbered_patch("src/literal.py", patch)
+        self.assertIn("1 +++literal", rendered)
+        self.assertIn("---literal", rendered)
+
+    def test_changed_files_flattens_slurped_pages(self) -> None:
+        response = subprocess.CompletedProcess([], 0, json.dumps([[{"filename": "one.py"}], [{"filename": "two.py"}]]), "")
+        with mock.patch.object(pr_diff.subprocess, "run", return_value=response) as run:
+            self.assertEqual(pr_diff.changed_files(PR), [{"filename": "one.py"}, {"filename": "two.py"}])
+        self.assertEqual(run.call_args.args[0], ["gh", "api", "--paginate", "--slurp", "repos/acme/widgets/pulls/7/files"])
+
     def test_patch_anchors_handle_addition_deletion_multiple_hunks_and_binary_files(self) -> None:
         self.assertEqual(pr_diff.patch_anchors("@@ -1,0 +1,2 @@\n+one\n+two\n"), ({1, 2}, set()))
         self.assertEqual(pr_diff.patch_anchors("@@ -7,2 +7,0 @@\n-old\n-gone\n"), (set(), {7, 8}))
@@ -253,7 +271,7 @@ class ReviewSafetyCaoTests(unittest.TestCase):
         marked = review_safety.deduplicate_review_comments(REVIEW, set())
         self.assertRegex(marked["comments"][0]["body"], r"<!-- pr-watch-dedup: [a-f0-9]{12} -->$")
         marked_fingerprint = review_safety.comment_fingerprint("src/auth.py", 42, REVIEW["comments"][0]["body"])
-        response = subprocess.CompletedProcess([], 0, json.dumps([{"body": marked["comments"][0]["body"]}]), "")
+        response = subprocess.CompletedProcess([], 0, json.dumps([[{"body": marked["comments"][0]["body"]}], [{"body": "no marker"}]]), "")
         with mock.patch.object(review_safety.subprocess, "run", return_value=response):
             self.assertEqual(review_safety.posted_fingerprints(PR), {marked_fingerprint})
 

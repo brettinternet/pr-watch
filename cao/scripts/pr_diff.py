@@ -26,7 +26,7 @@ def changed_files(pr_url: str) -> list[dict[str, Any]]:
     """Return changed files from GitHub's PR-files endpoint."""
     try:
         result = subprocess.run(
-            ["gh", "api", "--paginate", _files_endpoint(pr_url)],
+            ["gh", "api", "--paginate", "--slurp", _files_endpoint(pr_url)],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -40,9 +40,9 @@ def changed_files(pr_url: str) -> list[dict[str, Any]]:
         value = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise SafetyError("GitHub returned malformed changed pull-request files") from exc
-    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+    if not isinstance(value, list) or not all(isinstance(page, list) and all(isinstance(item, dict) for item in page) for page in value):
         raise SafetyError("GitHub returned malformed changed pull-request files")
-    return value
+    return [item for page in value for item in page]
 
 
 def patch_anchors(patch: str) -> tuple[set[int], set[int]]:
@@ -60,10 +60,10 @@ def patch_anchors(patch: str) -> tuple[set[int], set[int]]:
             continue
         if not in_hunk:
             continue
-        if line.startswith("+") and not line.startswith("+++"):
+        if line.startswith("+"):
             right.add(new_line)
             new_line += 1
-        elif line.startswith("-") and not line.startswith("---"):
+        elif line.startswith("-"):
             left.add(old_line)
             old_line += 1
         elif line.startswith(" "):
@@ -93,6 +93,7 @@ def render_numbered_patch(path: str, patch: str) -> str:
     old_line = new_line = 0
     new_hunk: list[str] = []
     old_hunk: list[str] = []
+    has_deletion = False
 
     def flush() -> None:
         if not header or not (new_hunk or old_hunk):
@@ -100,7 +101,7 @@ def render_numbered_patch(path: str, patch: str) -> str:
         output.append(header)
         output.append("__new hunk__")
         output.extend(new_hunk)
-        if old_hunk:
+        if has_deletion:
             output.append("__old hunk__")
             output.extend(old_hunk)
 
@@ -112,15 +113,17 @@ def render_numbered_patch(path: str, patch: str) -> str:
             old_line = int(match.group(1))
             new_line = int(match.group(2))
             new_hunk = []
+            has_deletion = False
             old_hunk = []
             continue
         if not header:
             continue
-        if line.startswith("+") and not line.startswith("+++"):
+        if line.startswith("+"):
             new_hunk.append(f"{new_line} {line}")
             new_line += 1
-        elif line.startswith("-") and not line.startswith("---"):
+        elif line.startswith("-"):
             old_hunk.append(line)
+            has_deletion = True
             old_line += 1
         elif line.startswith(" "):
             new_hunk.append(f"{new_line} {line}")
