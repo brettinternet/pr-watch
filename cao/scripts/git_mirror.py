@@ -44,7 +44,7 @@ def checkouts_root() -> Path:
 
 
 def repository_slug(pr_url: str) -> str:
-    return repository_from_pr(pr_url).replace("/", "-")
+    return repository_from_pr(pr_url).replace("-", "%2D").replace("/", "-")
 
 
 def mirror_path(pr_url: str) -> Path:
@@ -170,39 +170,56 @@ def prune_all_mirrors() -> None:
             pass
 
 
+def _matching_worktree(repo_dir: Path, head_oid: str) -> bool:
+    if not repo_dir.exists():
+        return False
+    if not (repo_dir / ".git").exists():
+        raise RuntimeError(f"Reviewer checkout path is not a Git repository: {repo_dir}")
+    status = run_checked(["git", "-C", str(repo_dir), "status", "--porcelain"], "Could not inspect reviewer checkout")
+    if status.stdout.strip():
+        raise RuntimeError("Reviewer checkout is not clean")
+    try:
+        current = run_checked(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], "Could not read reviewer checkout HEAD")
+    except RuntimeError:
+        return False
+    if current.stdout.strip() != head_oid:
+        return False
+    branch = run_checked(
+        ["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"],
+        "Could not inspect reviewer checkout branch",
+    )
+    return branch.stdout.strip() == "HEAD"
+
+
+def _remove_worktree(mirror: Path, repo_dir: Path) -> None:
+    try:
+        run_checked(["git", "-C", str(mirror), "worktree", "remove", "--force", str(repo_dir)], "Could not remove reviewer checkout")
+    except RuntimeError:
+        shutil.rmtree(repo_dir, ignore_errors=True)
+        try:
+            run_checked(["git", "-C", str(mirror), "worktree", "prune"], "Could not prune reviewer worktrees")
+        except RuntimeError:
+            pass
+
+
 def materialize_worktree(pr_url: str, head_oid: str, checkout_dir: Path) -> Path:
     """Create or refresh the detached, head-pinned reviewer worktree."""
     repo_dir = checkout_dir / "repo"
-    if repo_dir.exists():
-        if not (repo_dir / ".git").exists():
-            raise RuntimeError(f"Reviewer checkout path is not a Git repository: {repo_dir}")
-        status = run_checked(["git", "-C", str(repo_dir), "status", "--porcelain"], "Could not inspect reviewer checkout")
-        if status.stdout.strip():
-            raise RuntimeError("Reviewer checkout is not clean")
-        try:
-            current = run_checked(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], "Could not read reviewer checkout HEAD")
-        except RuntimeError:
-            current = None
-        if current is not None and current.stdout.strip() == head_oid:
-            branch = run_checked(
-                ["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"],
-                "Could not inspect reviewer checkout branch",
-            )
-            if branch.stdout.strip() == "HEAD":
-                return repo_dir
-
     mirror = ensure_mirror(pr_url)
-    if repo_dir.exists():
-        try:
-            run_checked(["git", "-C", str(mirror), "worktree", "remove", "--force", str(repo_dir)], "Could not remove reviewer checkout")
-        except RuntimeError:
-            shutil.rmtree(repo_dir, ignore_errors=True)
-            prune_worktrees(pr_url)
+    with mirror_lock(pr_url):
+        if _matching_worktree(repo_dir, head_oid):
+            return repo_dir
+        if repo_dir.exists():
+            _remove_worktree(mirror, repo_dir)
     run_checked(
         ["git", "-C", str(mirror), "fetch", "origin", f"+{head_oid}:{PIN_REF_PREFIX}{head_oid}"],
         "Could not fetch reviewer head",
     )
     with mirror_lock(pr_url):
+        if _matching_worktree(repo_dir, head_oid):
+            return repo_dir
+        if repo_dir.exists():
+            _remove_worktree(mirror, repo_dir)
         run_checked(["git", "-C", str(mirror), "worktree", "prune"], "Could not prune reviewer worktrees")
         run_checked(
             ["git", "-C", str(mirror), "worktree", "add", "--detach", str(repo_dir), head_oid],

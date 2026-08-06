@@ -238,7 +238,7 @@ def live_checkout_names(observed: list[tuple[str, dict[str, Any]]]) -> set[str]:
     """Map live CAO sessions to their per-dispatch checkout basenames."""
     live: set[str] = set()
     for session_name, _terminal in observed:
-        for prefix in ("review-", "babysit-"):
+        for prefix in ("cao-review-", "cao-babysit-", "review-", "babysit-"):
             if session_name.startswith(prefix):
                 live.add(session_name.removeprefix(prefix))
                 break

@@ -54,9 +54,10 @@ class ReapSessionsTests(unittest.TestCase):
         digests: dict[str, str] | None = None,
         tmux: set[str] | None = None,
         argv: list[str] | None = None,
+        session_name: str = "cao-session",
     ) -> tuple[int, str]:
         digests = digests or {}
-        pairs = [("cao-session", item) for item in terminals]
+        pairs = [(session_name, item) for item in terminals]
 
         def fake_delete(path: str) -> bool:
             self.deleted.append(path)
@@ -270,6 +271,16 @@ class ReapSessionsTests(unittest.TestCase):
             encoding="utf-8",
         )
         code, output = self.run_reaper([terminal("aaaaaaaa", "idle")])
+        self.assertEqual(code, 0)
+        self.assertTrue(checkout.is_dir())
+        self.assertNotIn("evicted:", output)
+
+    def test_cao_prefixed_live_session_without_record_is_never_evicted(self) -> None:
+        checkout = self.checkout("acme-widgets-7-head-seven", ancient=True)
+        code, output = self.run_reaper(
+            [terminal("aaaaaaaa", "idle")],
+            session_name="cao-review-acme-widgets-7-head-seven",
+        )
         self.assertEqual(code, 0)
         self.assertTrue(checkout.is_dir())
         self.assertNotIn("evicted:", output)

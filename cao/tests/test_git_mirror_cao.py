@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,7 +41,9 @@ class GitMirrorTests(unittest.TestCase):
             (checkout_dir / "repo" / ".git").mkdir(parents=True)
             clean = subprocess.CompletedProcess([], 0, "", "")
             detached = subprocess.CompletedProcess([], 0, "HEAD\n", "")
-            with mock.patch.object(git_mirror, "run_checked", side_effect=[clean, head, detached]) as reuse:
+            with mock.patch.object(git_mirror, "ensure_mirror", return_value=mirror), mock.patch.object(
+                git_mirror, "mirror_lock", return_value=nullcontext()
+            ), mock.patch.object(git_mirror, "run_checked", side_effect=[clean, head, detached]) as reuse:
                 self.assertEqual(git_mirror.materialize_worktree(PR, "head-seven", checkout_dir), checkout_dir / "repo")
             self.assertEqual(reuse.call_args_list[0].args[0], ["git", "-C", str(checkout_dir / "repo"), "status", "--porcelain"])
             self.assertEqual(reuse.call_args_list[-1].args[0], ["git", "-C", str(checkout_dir / "repo"), "rev-parse", "--abbrev-ref", "HEAD"])
@@ -54,19 +57,35 @@ class GitMirrorTests(unittest.TestCase):
             clean = subprocess.CompletedProcess([], 0, "", "")
             head = subprocess.CompletedProcess([], 0, "head-seven\n", "")
             attached = subprocess.CompletedProcess([], 0, "main\n", "")
+            responses = iter([clean, head, attached, clean, clean, clean, clean, head])
+
+            def run(command: list[str], _error: str) -> subprocess.CompletedProcess[str]:
+                if command[3:5] == ["worktree", "remove"]:
+                    shutil.rmtree(repo_dir)
+                return next(responses)
+
             with mock.patch.object(git_mirror, "ensure_mirror", return_value=mirror), mock.patch.object(
                 git_mirror, "mirror_lock", return_value=nullcontext()
-            ), mock.patch.object(git_mirror, "run_checked", side_effect=[clean, head, attached, clean, clean, clean, clean, head]) as run:
+            ), mock.patch.object(git_mirror, "run_checked", side_effect=run) as run_checked:
                 git_mirror.materialize_worktree(PR, "head-seven", checkout_dir)
             self.assertEqual(
-                run.call_args_list[3].args[0],
+                run_checked.call_args_list[3].args[0],
                 ["git", "-C", str(mirror), "worktree", "remove", "--force", str(repo_dir)],
             )
-            self.assertEqual(run.call_args_list[4].args[0], ["git", "-C", str(mirror), "fetch", "origin", "+head-seven:refs/pr-watch/head-seven"])
+            self.assertEqual(run_checked.call_args_list[4].args[0], ["git", "-C", str(mirror), "fetch", "origin", "+head-seven:refs/pr-watch/head-seven"])
+            (repo_dir / ".git").mkdir(parents=True)
             dirty = subprocess.CompletedProcess([], 0, " M file.py\n", "")
-            with mock.patch.object(git_mirror, "run_checked", return_value=dirty):
+            with mock.patch.object(git_mirror, "ensure_mirror", return_value=mirror), mock.patch.object(
+                git_mirror, "mirror_lock", return_value=nullcontext()
+            ), mock.patch.object(git_mirror, "run_checked", return_value=dirty):
                 with self.assertRaisesRegex(RuntimeError, "not clean"):
                     git_mirror.materialize_worktree(PR, "head-seven", checkout_dir)
+
+    def test_repository_slug_escapes_hyphens_without_colliding(self) -> None:
+        self.assertNotEqual(
+            git_mirror.repository_slug("https://github.com/foo-bar/baz/pull/1"),
+            git_mirror.repository_slug("https://github.com/foo/bar-baz/pull/1"),
+        )
 
     def test_local_seed_normalizes_supported_github_remotes(self) -> None:
         remotes = (
