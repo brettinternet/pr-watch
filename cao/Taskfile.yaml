@@ -63,6 +63,9 @@ tasks:
   babysit:dispatch:
     desc: Dispatch one owned-PR babysitter
     cmd: ./scripts/with-env.sh babysit:dispatch {{.CLI_ARGS}}
+  babysit:release:
+    desc: Release a pinned blocked babysitter checkout
+    cmd: ./scripts/with-env.sh babysit:release {{.CLI_ARGS}}
   sessions:
     desc: List CAO sessions for this project
     cmd: ./scripts/with-env.sh sessions {{.CLI_ARGS}}

@@ -45,7 +45,7 @@ class ReviewSafetyCaoTests(unittest.TestCase):
     def env(self, control: str, state: str | None = None, **values: str) -> dict[str, str]:
         result = {"PR_WATCH_CONTROL_DIR": control, **values}
         if state is not None:
-            result["PR_WATCH_STATE_DIR"] = state
+            result["PR_WATCH_REVIEW_STATE_DIR"] = state
         return result
 
     def gate(

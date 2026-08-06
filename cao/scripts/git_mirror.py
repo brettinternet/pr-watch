@@ -11,13 +11,14 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
-from cao_env import cao_root
+from cao_env import cao_root, work_revision
 from review_safety import repository_from_pr
 
 WORK_ROOT_NAME = ".work"
 MIRRORS_DIR_NAME = "mirrors"
 CHECKOUTS_DIR_NAME = "checkouts"
 PIN_REF_PREFIX = "refs/pr-watch/"
+PIN_MARKER_NAME = ".pr-watch-pinned"
 REMOTE_PATTERN = re.compile(r"(?:git@github\.com:|(?:https|ssh)://(?:git@)?github\.com/)([^/]+)/(.+?)(?:\.git)?/?$")
 
 
@@ -228,4 +229,44 @@ def materialize_worktree(pr_url: str, head_oid: str, checkout_dir: Path) -> Path
     current = run_checked(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], "Could not read reviewer checkout HEAD")
     if current.stdout.strip() != head_oid:
         raise RuntimeError("Reviewer checkout did not resolve to the authorized head")
+    return repo_dir
+
+
+def _commit_present(mirror: Path, head_oid: str) -> bool:
+    try:
+        run_checked(
+            ["git", "-C", str(mirror), "cat-file", "-e", f"{head_oid}^{{commit}}"],
+            "Could not inspect mirror commit",
+        )
+    except RuntimeError:
+        return False
+    return True
+
+
+def materialize_babysit_worktree(pr_url: str, head_oid: str, checkout_dir: Path) -> Path:
+    """Create or reuse a committable babysitter worktree pinned to a PR head."""
+    repo_dir = checkout_dir / "repo"
+    if (repo_dir / ".git").exists():
+        return repo_dir
+    if repo_dir.exists():
+        raise RuntimeError(f"Babysitter checkout path is not a Git repository: {repo_dir}")
+    mirror = ensure_mirror(pr_url)
+    if not _commit_present(mirror, head_oid):
+        run_checked(
+            ["git", "-C", str(mirror), "fetch", "origin", f"+{head_oid}:{PIN_REF_PREFIX}{head_oid}"],
+            "Could not fetch babysitter head",
+        )
+    with mirror_lock(pr_url):
+        run_checked(["git", "-C", str(mirror), "worktree", "prune"], "Could not prune reviewer worktrees")
+        run_checked(
+            ["git", "-C", str(mirror), "worktree", "add", "--detach", str(repo_dir), head_oid],
+            "Could not create babysitter checkout",
+        )
+        run_checked(
+            ["git", "-C", str(repo_dir), "checkout", "-b", f"pr-watch/{work_revision(head_oid)}"],
+            "Could create babysitter branch",
+        )
+    current = run_checked(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], "Could not read babysitter checkout HEAD")
+    if current.stdout.strip() != head_oid:
+        raise RuntimeError("Babysitter checkout did not resolve to the authorized head")
     return repo_dir

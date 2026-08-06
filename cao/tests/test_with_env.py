@@ -60,7 +60,7 @@ class WithEnvTests(unittest.TestCase):
         previous = ENV_FILE.read_bytes() if ENV_FILE.exists() else None
         try:
             ENV_FILE.write_text(
-                'PR_WATCH_INSTRUCTIONS="$(touch ' + str(sentinel) + ')"\n', encoding="utf-8"
+                'PR_WATCH_REVIEW_INSTRUCTIONS="$(touch ' + str(sentinel) + ')"\n', encoding="utf-8"
             )
             result = subprocess.run(
                 ["task", "--taskfile", str(RUNTIME_TASKFILE), "create-env-file"],

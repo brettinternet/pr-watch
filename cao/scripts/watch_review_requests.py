@@ -49,12 +49,12 @@ Options:
   --no-review-requested     Do not filter by requested reviewer
   --required-checks         Dispatch only after required CI checks pass (default)
   --no-required-checks      Dispatch without waiting for required CI checks
-  --search-query QUERY      Additional GitHub search query (PR_WATCH_SEARCH_QUERY)
+  --search-query QUERY      Additional GitHub search query (PR_WATCH_REVIEW_SEARCH_QUERY)
   --block-org ORG           Exclude organization (repeatable; PR_WATCH_BLOCKED_ORGANIZATIONS)
   --block-user USER         Exclude PR author (repeatable; PR_WATCH_BLOCKED_USERS)
   --block-repo OWNER/REPO   Exclude repository (repeatable; PR_WATCH_BLOCKED_REPOSITORIES)
-  --instructions TEXT       Additional review instructions (PR_WATCH_INSTRUCTIONS)
-  --instructions-file PATH  Read shared review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
+  --instructions TEXT       Additional review instructions (PR_WATCH_REVIEW_INSTRUCTIONS)
+  --instructions-file PATH  Read shared review instructions from a file (PR_WATCH_REVIEW_INSTRUCTIONS_FILE)
   --voice-instructions TEXT Additional voice instructions (PR_WATCH_VOICE_INSTRUCTIONS)
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH               Executable notification hook (PR_WATCH_HOOK)
@@ -63,9 +63,7 @@ Options:
   --escalation-model MODEL Model for escalated consults (PR_WATCH_REVIEW_ESCALATION_MODEL; default: escalation disabled)
   --post-mode MODE          auto or approval (PR_WATCH_REVIEW_POST_MODE; default: auto)
   --state-dir PATH          Local dispatch state (default: cao/.pr-watch/review-requests)
-  --timeout SECONDS         Wait before each new review dispatch, 0–2147483647 (PR_WATCH_REVIEW_TIMEOUT; default: 0)
   --timeout-minutes MINUTES Wait before each new review dispatch in minutes (PR_WATCH_REVIEW_TIMEOUT_MINUTES)
-  --jitter SECONDS          Add a random 0–SECONDS delay, 0–32767 (PR_WATCH_REVIEW_JITTER; default: 0)
   --jitter-minutes MINUTES  Add a random 0–MINUTES delay (PR_WATCH_REVIEW_JITTER_MINUTES)
   --limit NUMBER            Maximum PRs per poll (PR_WATCH_LIMIT; default: 30)
   --max-dispatches NUMBER   Maximum new reviews per poll (PR_WATCH_MAX_DISPATCHES; default: 1)
@@ -89,9 +87,9 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "all_repositories": False,
         "review_requested": env.get("PR_WATCH_REVIEW_REQUESTED", "@me"),
         "required_checks": env_default("PR_WATCH_REQUIRED_CHECKS", "true"),
-        "search_query": env.get("PR_WATCH_SEARCH_QUERY", ""),
-        "instructions": env_default("PR_WATCH_INSTRUCTIONS"),
-        "instructions_file": env_default("PR_WATCH_INSTRUCTIONS_FILE"),
+        "search_query": env.get("PR_WATCH_REVIEW_SEARCH_QUERY", ""),
+        "instructions": env_default("PR_WATCH_REVIEW_INSTRUCTIONS"),
+        "instructions_file": env_default("PR_WATCH_REVIEW_INSTRUCTIONS_FILE"),
         "voice_instructions_inline": env_default("PR_WATCH_VOICE_INSTRUCTIONS"),
         "voice_instructions_file": env_default(
             "PR_WATCH_VOICE_INSTRUCTIONS_FILE", str(DEFAULT_VOICE_INSTRUCTIONS_FILE)
@@ -102,10 +100,8 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "escalation_model": env_default("PR_WATCH_REVIEW_ESCALATION_MODEL"),
         "post_mode": env_default("PR_WATCH_REVIEW_POST_MODE", "auto"),
         "inline_comments": env_default("PR_WATCH_REVIEW_INLINE_COMMENTS", "true"),
-        "state_dir": env_default("PR_WATCH_STATE_DIR", str(default_state_dir("review-requests"))),
-        "timeout_seconds": env_default("PR_WATCH_REVIEW_TIMEOUT"),
+        "state_dir": env_default("PR_WATCH_REVIEW_STATE_DIR", str(default_state_dir("review-requests"))),
         "timeout_minutes": env_default("PR_WATCH_REVIEW_TIMEOUT_MINUTES"),
-        "jitter_seconds": env_default("PR_WATCH_REVIEW_JITTER"),
         "jitter_minutes": env_default("PR_WATCH_REVIEW_JITTER_MINUTES"),
         "limit": env_default("PR_WATCH_LIMIT", "30"),
         "max_dispatches": env_default("PR_WATCH_MAX_DISPATCHES", "1"),
@@ -121,8 +117,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "--model": "model",
         "--escalation-model": "escalation_model",
         "--post-mode": "post_mode",
-        "--state-dir": "state_dir", "--timeout": "timeout_seconds",
-        "--timeout-minutes": "timeout_minutes", "--jitter": "jitter_seconds",
+        "--state-dir": "state_dir", "--timeout-minutes": "timeout_minutes",
         "--jitter-minutes": "jitter_minutes", "--limit": "limit",
         "--max-dispatches": "max_dispatches",
     }
@@ -186,14 +181,6 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
             config["repository"] = config["user"] = ""
         elif arg == "--user":
             config["repository"] = config["organization"] = ""
-        elif arg == "--timeout":
-            config["timeout_minutes"] = ""
-        elif arg == "--timeout-minutes":
-            config["timeout_seconds"] = ""
-        elif arg == "--jitter":
-            config["jitter_minutes"] = ""
-        elif arg == "--jitter-minutes":
-            config["jitter_seconds"] = ""
         i += 2
     try:
         config["blocklists"] = parse_blocklists(
@@ -259,8 +246,8 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
     if not re.fullmatch(r"[1-9][0-9]*", max_dispatches):
         print("--max-dispatches must be a positive integer.", file=sys.stderr)
         raise SystemExit(2)
-    config["timeout"] = parse_duration(config["timeout_minutes"], config["timeout_seconds"], 35791394, 2147483647, "--timeout", minute_label="--timeout-minutes")
-    config["jitter"] = parse_duration(config["jitter_minutes"], config["jitter_seconds"], 546, 32767, "--jitter", minute_label="--jitter-minutes")
+    config["timeout"] = parse_minutes(config["timeout_minutes"], 35791394, "--timeout-minutes")
+    config["jitter"] = parse_minutes(config["jitter_minutes"], 546, "--jitter-minutes")
     try:
         config["hook"] = resolve_notification_hook(str(config["hook"]), env=env, root=cao_root())
         notification_environment = {**env, "PR_WATCH_HOOK": str(config["hook"])}
@@ -277,28 +264,19 @@ def normalize_integer(value: str) -> int:
     return int(value.lstrip("0") or "0", 10)
 
 
-def parse_duration(minutes: object, seconds: object, max_minutes: int, max_seconds: int, label: str, *, minute_label: str) -> int:
-    minute_text, second_text = str(minutes), str(seconds)
-    if minute_text:
-        if not re.fullmatch(r"[0-9]+", minute_text):
-            print(f"{minute_label} must be a non-negative integer.", file=sys.stderr)
-            raise SystemExit(2)
-        value = normalize_integer(minute_text)
-        if value > max_minutes:
-            print(f"{minute_label} must not exceed {max_minutes} minutes.", file=sys.stderr)
-            raise SystemExit(2)
-        result = value * 60
-    elif second_text:
-        if not re.fullmatch(r"[0-9]+", second_text):
-            print(f"{label} must be a non-negative integer.", file=sys.stderr)
-            raise SystemExit(2)
-        result = normalize_integer(second_text)
-    else:
-        result = 0
-    if result > max_seconds:
-        print(f"{label} must not exceed {max_seconds} seconds.", file=sys.stderr)
+def parse_minutes(minutes: object, max_minutes: int, label: str) -> int:
+    """Convert a bounded non-negative minute value into seconds."""
+    text = str(minutes)
+    if not text:
+        return 0
+    if not re.fullmatch(r"[0-9]+", text):
+        print(f"{label} must be a non-negative integer.", file=sys.stderr)
         raise SystemExit(2)
-    return result
+    value = normalize_integer(text)
+    if value > max_minutes:
+        print(f"{label} must not exceed {max_minutes} minutes.", file=sys.stderr)
+        raise SystemExit(2)
+    return value * 60
 
 
 class ReviewRequestWatcher(PollingWatcher):
@@ -594,8 +572,8 @@ class ReviewRequestWatcher(PollingWatcher):
             self.announce_dispatch("review", pr_url)
             dispatch_environment = dict(os.environ)
             for name in (
-                "PR_WATCH_INSTRUCTIONS",
-                "PR_WATCH_INSTRUCTIONS_FILE",
+                "PR_WATCH_REVIEW_INSTRUCTIONS",
+                "PR_WATCH_REVIEW_INSTRUCTIONS_FILE",
                 "PR_WATCH_VOICE_INSTRUCTIONS",
                 "PR_WATCH_VOICE_INSTRUCTIONS_FILE",
                 "PR_WATCH_REVIEW_MODEL",

@@ -89,6 +89,9 @@ tasks:
     desc: Dispatch one owned-PR babysitter
     deps: [server:start]
     cmd: ./scripts/dispatch-babysit.sh {{.CLI_ARGS}}
+  babysit:release:
+    desc: Release a pinned blocked babysitter checkout
+    cmd: ./scripts/release-checkout.sh {{.CLI_ARGS}}
   sessions:
     desc: Show PR Watch sessions with provider failures overlaid
     deps: [install]

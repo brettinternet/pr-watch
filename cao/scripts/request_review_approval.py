@@ -97,7 +97,7 @@ def _render_review(
 
 
 def _state_dir(environment: dict[str, str]) -> Path:
-    configured = environment.get("PR_WATCH_STATE_DIR", "").strip()
+    configured = environment.get("PR_WATCH_REVIEW_STATE_DIR", "").strip()
     return Path(configured).expanduser() if configured else default_state_dir("review-requests")
 
 

@@ -42,7 +42,7 @@ class ApprovalsCaoTests(unittest.TestCase):
         self._cao_root_patch.stop()
         self._cao_fixture.cleanup()
     def env(self, control: str, state: str, **values: str) -> dict[str, str]:
-        return {"PR_WATCH_CONTROL_DIR": control, "PR_WATCH_STATE_DIR": state, "PR_WATCH_REPOSITORY": "acme/widgets", **values}
+        return {"PR_WATCH_CONTROL_DIR": control, "PR_WATCH_REVIEW_STATE_DIR": state, "PR_WATCH_REPOSITORY": "acme/widgets", **values}
 
     def gate_with_draft(
         self,

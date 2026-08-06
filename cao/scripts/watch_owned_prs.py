@@ -2,9 +2,9 @@
 """Discover the authenticated user's open PRs and dispatch one babysitter each."""
 
 from __future__ import annotations
-
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import cast
@@ -18,6 +18,7 @@ from instruction_policy import (
     policy_hash,
 )
 from watch_review_requests import env_default
+from reap_sessions import live_pr_urls
 from watcher_runtime import PollingWatcher, blocklist_qualifiers, parse_blocklists
 
 
@@ -49,6 +50,8 @@ Options:
   --model MODEL             Override the babysitter model (PR_WATCH_BABYSIT_MODEL; default: provider active model)
   --escalation-model MODEL Model for escalated consults (PR_WATCH_BABYSIT_ESCALATION_MODEL; default: escalation disabled)
   --state-dir PATH           Local state (default: cao/.pr-watch/owned-prs)
+  --limit NUMBER           Maximum PRs per poll (PR_WATCH_LIMIT; default: 30)
+  --max-dispatches NUMBER  Maximum new babysitters per poll (PR_WATCH_MAX_DISPATCHES; default: 1)
   -h, --help                 Show this help
 
 The babysitter itself keeps working until CI and feedback are clear and, when
@@ -77,6 +80,8 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         "model": env_default("PR_WATCH_BABYSIT_MODEL"),
         "escalation_model": env_default("PR_WATCH_BABYSIT_ESCALATION_MODEL"),
         "state_dir": env_default("PR_WATCH_BABYSIT_STATE_DIR", str(default_state_dir("owned-prs"))),
+        "limit": env_default("PR_WATCH_LIMIT", "30"),
+        "max_dispatches": env_default("PR_WATCH_MAX_DISPATCHES", "1"),
     }
     cli_blocklists = {"organizations": [], "users": [], "repositories": []}
     value_options = {
@@ -94,6 +99,8 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         "--model": "model",
         "--escalation-model": "escalation_model",
         "--state-dir": "state_dir",
+        "--limit": "limit",
+        "--max-dispatches": "max_dispatches",
     }
     cli_scope = ""
     index = 0
@@ -203,6 +210,11 @@ def parse_args(argv: list[str]) -> dict[str, object]:
     except ValueError as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(2)
+    for name, error in (("limit", "--limit must be a positive integer."), ("max_dispatches", "--max-dispatches must be a positive integer.")):
+        if not re.fullmatch(r"[1-9][0-9]*", str(config[name])):
+            print(error, file=sys.stderr)
+            raise SystemExit(2)
+        config[name] = int(str(config[name]))
     return config
 
 
@@ -283,8 +295,17 @@ class OwnedPRWatcher(PollingWatcher):
             self.write_heartbeat("failure", error)
             self.record_event("failed", "", error=error)
             return False
-        for pr_url in urls.splitlines():
-            if not pr_url or self.already_dispatched(pr_url):
+        try:
+            live = live_pr_urls()
+        except RuntimeError as error:
+            self.write_heartbeat("failure", str(error))
+            self.record_event("failed", "", error=str(error))
+            return False
+        dispatched = 0
+        for pr_url in urls.splitlines()[: cast(int, self.config["limit"])]:
+            if dispatched >= cast(int, self.config["max_dispatches"]):
+                break
+            if not pr_url:
                 continue
             fields = "number,state,url,headRefOid,headRefName,headRepository,author,isDraft"
             ok, raw, error = self.gh_text(["gh", "pr", "view", pr_url, "--json", fields])
@@ -297,47 +318,38 @@ class OwnedPRWatcher(PollingWatcher):
                 self.record_event("failed", pr_url, error="GitHub returned invalid PR detail JSON")
                 continue
             candidate_error = self.candidate_error(details, viewer)
+            head_oid = str(details.get("headRefOid") or "")
             if candidate_error:
                 event = "skipped" if "authenticated user" in candidate_error else "blocked"
-                self.record_event(event, pr_url, str(details.get("headRefOid") or ""), candidate_error)
+                self.record_event(event, pr_url, head_oid, candidate_error)
                 continue
-            head_oid = str(details.get("headRefOid") or "")
+            if pr_url in live:
+                self.record_event("skipped", pr_url, head_oid, "A babysitter session is still live for this PR")
+                continue
+            if self.already_dispatched(pr_url, head_oid):
+                continue
             self.record_event("discovered", pr_url, head_oid)
-            args = [
-                "--pr", pr_url,
-                "--reviewer", str(self.config["reviewer"]),
-                "--instructions", str(self.config["instructions"]),
-                "--voice-instructions",
-                str(self.config.get("voice_instructions_inline", "")),
-                "--voice-instructions-file",
-                str(self.config.get("voice_instructions_file", DEFAULT_VOICE_INSTRUCTIONS_FILE)),
-                "--provider", str(self.config["provider"]),
-                "--model", str(self.config["model"]),
-                "--escalation-model", str(self.config["escalation_model"]),
-                "--state-dir", str(self.state_dir),
-                "--head-oid", head_oid,
-            ]
+            args = ["--pr", pr_url, "--reviewer", str(self.config["reviewer"]), "--instructions", str(self.config["instructions"]), "--voice-instructions", str(self.config.get("voice_instructions_inline", "")), "--voice-instructions-file", str(self.config.get("voice_instructions_file", DEFAULT_VOICE_INSTRUCTIONS_FILE)), "--provider", str(self.config["provider"]), "--model", str(self.config["model"]), "--escalation-model", str(self.config["escalation_model"]), "--state-dir", str(self.state_dir), "--head-oid", head_oid]
+            if self.config["all_repositories"]:
+                args.append("--all-repositories")
+            elif self.config["repository"]:
+                args += ["--repo", str(self.config["repository"])]
+            elif self.config["organization"]:
+                args += ["--org", str(self.config["organization"])]
+            elif self.config["user"]:
+                args += ["--user", str(self.config["user"])]
             if self.config["hook"]:
                 args += ["--hook", str(self.config["hook"])]
             self.announce_dispatch("babysitter", pr_url)
             dispatch_environment = dict(os.environ)
-            for name in (
-                "PR_WATCH_BABYSIT_INSTRUCTIONS",
-                "PR_WATCH_BABYSIT_INSTRUCTIONS_FILE",
-                "PR_WATCH_VOICE_INSTRUCTIONS",
-                "PR_WATCH_VOICE_INSTRUCTIONS_FILE",
-                "PR_WATCH_BABYSIT_MODEL",
-                "PR_WATCH_BABYSIT_ESCALATION_MODEL",
-            ):
+            for name in ("PR_WATCH_BABYSIT_INSTRUCTIONS", "PR_WATCH_BABYSIT_INSTRUCTIONS_FILE", "PR_WATCH_VOICE_INSTRUCTIONS", "PR_WATCH_VOICE_INSTRUCTIONS_FILE", "PR_WATCH_BABYSIT_MODEL", "PR_WATCH_BABYSIT_ESCALATION_MODEL"):
                 dispatch_environment.pop(name, None)
-            result = self.run_command(
-                [str(cao_root() / "scripts" / "dispatch-babysit.sh")] + args,
-                env=dispatch_environment,
-            )
+            result = self.run_command([str(cao_root() / "scripts" / "dispatch-babysit.sh")] + args, env=dispatch_environment)
             if result.returncode:
                 self.write_heartbeat("failure", f"Babysitter dispatch failed for {pr_url}")
                 return False
-            self.mark_dispatched(pr_url)
+            self.mark_dispatched(pr_url, head_oid)
+            dispatched += 1
         self.write_heartbeat("success")
         return True
 

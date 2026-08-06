@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import dispatch_babysit  # noqa: E402
 import dispatch_review  # noqa: E402
 import git_mirror  # noqa: E402
+import pr_context  # noqa: E402
 import instruction_policy  # noqa: E402
 import watch_owned_prs  # noqa: E402
 import watch_review_requests  # noqa: E402
@@ -27,22 +28,32 @@ PR = "https://github.com/acme/widgets/pull/7"
 
 class DispatchCaoTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.real_write_review_context = dispatch_review.write_review_context
+        self.real_write_pr_context = dispatch_review.write_pr_context
         self.real_write_numbered_diff = dispatch_review.write_numbered_diff
         self._checkout = mock.patch.object(
             dispatch_review,
             "materialize_worktree",
             side_effect=lambda _pr_url, _head_oid, workdir: workdir / "repo",
         )
-        self._context = mock.patch.object(dispatch_review, "write_review_context")
+        self._context = mock.patch.object(dispatch_review, "write_pr_context")
         self._diff = mock.patch.object(dispatch_review, "write_numbered_diff", side_effect=lambda _pr_url, workdir: workdir / "context" / "diff.txt")
         self._mirror_root = mock.patch.object(git_mirror, "cao_root", side_effect=lambda: dispatch_review.cao_root())
         self._checkout.start()
         self._context.start()
         self._diff.start()
+        self._babysit_checkout = mock.patch.object(
+            dispatch_babysit,
+            "materialize_babysit_worktree",
+            side_effect=lambda _pr_url, _head_oid, workdir: workdir / "repo",
+        )
+        self._babysit_context = mock.patch.object(dispatch_babysit, "write_pr_context")
+        self.babysit_checkout = self._babysit_checkout.start()
+        self._babysit_context.start()
         self._mirror_root.start()
 
     def tearDown(self) -> None:
+        self._babysit_context.stop()
+        self._babysit_checkout.stop()
         self._mirror_root.stop()
         self._diff.stop()
         self._context.stop()
@@ -263,15 +274,15 @@ class DispatchCaoTests(unittest.TestCase):
             workdir = Path(directory)
             intent = subprocess.CompletedProcess([], 0, '{"title":"Intent","body":"Body","closingIssuesReferences":[]}', "")
             threads = subprocess.CompletedProcess([], 0, '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}', "")
-            with mock.patch.object(dispatch_review, "run_checked", side_effect=[intent, threads]) as run:
-                self.real_write_review_context(PR, workdir)
+            with mock.patch.object(pr_context, "run_checked", side_effect=[intent, threads]) as run:
+                self.real_write_pr_context(PR, workdir)
             self.assertEqual(json.loads((workdir / "context" / "intent.json").read_text()), {"title": "Intent", "body": "Body", "closingIssuesReferences": []})
             self.assertEqual(json.loads((workdir / "context" / "threads.json").read_text()), {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}})
             self.assertEqual(run.call_args_list[0].args[0], ["gh", "pr", "view", PR, "--json", "title,body,closingIssuesReferences"])
 
     def test_numbered_diff_contains_renderable_and_binary_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(
-            dispatch_review,
+            pr_context,
             "changed_files",
             return_value=[
                 {"filename": "src/example.py", "patch": "@@ -1 +1,2 @@\n-old\n+new\n+next\n"},
@@ -327,8 +338,7 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertIn("notify.sh --event reviewed", message)
             self.assertIn("Escalation model: none", message)
             install.assert_called_once_with("pr-watch-reviewer", "mock_cli", "")
-
-    def test_babysit_launch_uses_fixed_profile_and_records_session(self) -> None:
+    def test_babysit_dispatch_writes_context_and_pinned_checkout_into_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
             fixture_root = Path(fixture)
             with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
@@ -347,6 +357,7 @@ class DispatchCaoTests(unittest.TestCase):
                         [
                             "--pr",
                             PR,
+                            "--all-repositories",
                             "--reviewer",
                             "@octocat",
                             "--provider",
@@ -394,6 +405,11 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertIn("--event babysit-blocked", command[-1])
             self.assertNotIn("babysit-ready|babysit-blocked", command[-1])
             self.assertIn(str(fixture_root / "scripts" / "notify.sh"), command[-1])
+            self.assertIn("Repository checkout:", command[-1])
+            self.assertIn("PR intent:", command[-1])
+            self.assertIn("Review threads:", command[-1])
+            self.assertIn("--pin-checkout", command[-1])
+            self.assertEqual(self.babysit_checkout.call_args.args[:2], (PR, "head-seven"))
             self.assertIn("Escalation model: anthropic/claude-opus-4-6", command[-1])
             record = json.loads((Path(state) / "dispatches.jsonl").read_text(encoding="utf-8"))
             self.assertEqual(record["session_name"], "babysit-session")
@@ -415,6 +431,7 @@ class DispatchCaoTests(unittest.TestCase):
                         [
                             "--pr",
                             PR,
+                            "--all-repositories",
                             "--provider",
                             "mock",
                             "--hook",
@@ -432,6 +449,47 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertIn('--methods "hook"', message)
             self.assertIn("Escalation model: none", message)
             install.assert_called_once_with("pr-watch-babysitter", "mock_cli", "")
+
+    def test_babysit_checkout_failure_records_failed_dispatch_without_launching(self) -> None:
+        self.babysit_checkout.side_effect = RuntimeError("checkout failed")
+        with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
+            with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+                dispatch_babysit, "cao_root", return_value=Path(fixture)
+            ), mock.patch.object(dispatch_babysit, "install_agent_profile"), mock.patch.object(
+                dispatch_babysit, "cao_command"
+            ) as launch:
+                self.assertEqual(
+                    dispatch_babysit.main(["--pr", PR, "--all-repositories", "--head-oid", "head-seven", "--state-dir", state]),
+                    1,
+                )
+            launch.assert_not_called()
+            records = [json.loads(line) for line in (Path(state) / "events.jsonl").read_text().splitlines()]
+            self.assertEqual(records[-1]["event"], "failed")
+            self.assertEqual(records[-1]["error"], "checkout failed")
+
+    def test_babysit_dispatch_rejects_out_of_scope_pr_and_emergency_latch(self) -> None:
+        with tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as control:
+            with mock.patch.dict(os.environ, {"PR_WATCH_CONTROL_DIR": control}, clear=True), mock.patch.object(
+                dispatch_babysit, "cao_command"
+            ) as launch:
+                self.assertEqual(
+                    dispatch_babysit.main(
+                        ["--pr", PR, "--repo", "other/widgets", "--head-oid", "head-seven", "--state-dir", state]
+                    ),
+                    77,
+                )
+            launch.assert_not_called()
+            Path(control, "emergency-stop.json").write_text('{"activated_at":"now"}', encoding="utf-8")
+            with mock.patch.dict(
+                os.environ, {"PR_WATCH_CONTROL_DIR": control}, clear=True
+            ), mock.patch.object(dispatch_babysit, "cao_command") as launch:
+                self.assertEqual(
+                    dispatch_babysit.main(
+                        ["--pr", PR, "--repo", "acme/widgets", "--head-oid", "head-seven", "--state-dir", state]
+                    ),
+                    77,
+                )
+            launch.assert_not_called()
 
     def test_babysit_watcher_and_dispatcher_share_policy_hash_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as inputs:
@@ -498,6 +556,7 @@ class DispatchCaoTests(unittest.TestCase):
                         [
                             "--pr",
                             PR,
+                            "--all-repositories",
                             "--reviewer",
                             "@octocat",
                             "--instructions",
@@ -514,6 +573,8 @@ class DispatchCaoTests(unittest.TestCase):
                             "openai/gpt-5.4",
                             "--escalation-model",
                             "anthropic/claude-opus-4-6",
+                            "--head-oid",
+                            "head-seven",
                             "--hook",
                             str(hook),
                             "--state-dir",

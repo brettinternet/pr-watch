@@ -358,8 +358,7 @@ compose: Temporal as the control plane, CAO as the launcher.
 3. Put the launcher behind one function — `launch(profile, prompt, workdir) -> session_id`
    — which is approximately all either orchestrator provides today. That is the entire
    cost of switching later, and it makes the Temporal question cheap to answer.
-4. Consume `PR_WATCH_HEARTBEAT_STALE_AFTER` (declared at `cao/example.env:40`, currently
-   read by nothing) or delete it.
+4. `PR_WATCH_SESSION_STALL_SECONDS` is consumed as the reaper terminal-stall threshold.
 
 **Next — one spike each, time-boxed.**
 

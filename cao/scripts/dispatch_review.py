@@ -20,9 +20,9 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-from git_mirror import checkouts_root, materialize_worktree, run_checked
+from git_mirror import checkouts_root, materialize_worktree
 from cao_env import cao_command, cao_root, control_dir, default_state_dir, install_agent_profile, map_provider, parse_session_name, resolve_notification_hook, resolve_notification_methods, work_directory_name, work_session_name
-from pr_diff import changed_files, render_numbered_patch
+from pr_context import write_numbered_diff, write_pr_context
 from session_failures import failure_dir
 from instruction_policy import (
     DEFAULT_VOICE_INSTRUCTIONS_FILE,
@@ -74,78 +74,14 @@ In approval mode, stage the initial draft and every user-requested revision with
 
 
 
-def _repository_parts(pr_url: str) -> tuple[str, str, str]:
-    owner, repository, _, number = pr_url.removeprefix("https://github.com/").split("/")
-    return owner, repository, number
-
-
-
-
-def _write_json_context(path: Path, command: list[str], error: str) -> None:
-    result = run_checked(command, error)
-    try:
-        value = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"{error}: GitHub returned malformed JSON") from exc
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    except OSError as exc:
-        raise RuntimeError(f"Could not write review context: {exc}") from exc
-
-
-def write_review_context(pr_url: str, workdir: Path) -> None:
-    """Write untrusted PR intent and resolved review-thread evidence."""
-    owner, repository, number = _repository_parts(pr_url)
-    context_dir = workdir / "context"
-    _write_json_context(
-        context_dir / "intent.json",
-        ["gh", "pr", "view", pr_url, "--json", "title,body,closingIssuesReferences"],
-        "Could not read pull-request intent",
-    )
-    query = """query ReviewThreads($owner: String!, $repository: String!, $number: Int!) {
-  repository(owner: $owner, name: $repository) {
-    pullRequest(number: $number) {
-      reviewThreads(first: 100) {
-        nodes { isResolved comments(first: 100) { nodes { path line author { login } body } } }
-      }
-    }
-  }
-}"""
-    _write_json_context(
-        context_dir / "threads.json",
-        ["gh", "api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"repository={repository}", "-F", f"number={number}"],
-        "Could not read pull-request review threads",
-    )
-
-
-def write_numbered_diff(pr_url: str, workdir: Path) -> Path:
-    """Write the model-facing numbered rendering of GitHub's changed patches."""
-    sections: list[str] = []
-    for changed in changed_files(pr_url):
-        path = changed.get("filename")
-        if not isinstance(path, str) or not path:
-            raise RuntimeError("GitHub returned a changed file without a filename")
-        patch = changed.get("patch")
-        if isinstance(patch, str):
-            sections.append(render_numbered_patch(path, patch).rstrip("\n"))
-        else:
-            sections.append(f"## File: '{path}'\nChanged but not renderable as a text patch.")
-    diff_file = workdir / "context" / "diff.txt"
-    try:
-        diff_file.parent.mkdir(parents=True, exist_ok=True)
-        diff_file.write_text("\n\n".join(sections) + ("\n" if sections else ""), encoding="utf-8")
-    except OSError as exc:
-        raise RuntimeError(f"Could not write numbered pull-request diff: {exc}") from exc
-    return diff_file
 USAGE = """Usage: scripts/dispatch-review.sh --pr URL [options]
 
 Dispatch one fixed `pr-watch-reviewer` profile through CAO.
 
 Options:
   --pr URL                 Pull-request URL (required; PR_WATCH_PR_URL)
-  --instructions TEXT      Additional review instructions (PR_WATCH_INSTRUCTIONS)
-  --instructions-file PATH Read shared review instructions from a file (PR_WATCH_INSTRUCTIONS_FILE)
+  --instructions TEXT      Additional review instructions (PR_WATCH_REVIEW_INSTRUCTIONS)
+  --instructions-file PATH Read shared review instructions from a file (PR_WATCH_REVIEW_INSTRUCTIONS_FILE)
   --voice-instructions TEXT Additional voice instructions (PR_WATCH_VOICE_INSTRUCTIONS)
   --voice-instructions-file PATH Shared voice instructions (PR_WATCH_VOICE_INSTRUCTIONS_FILE)
   --hook PATH              Executable notification hook (PR_WATCH_HOOK)
@@ -177,8 +113,8 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
 
     values: dict[str, Any] = {
         "pr_url": env_or("PR_WATCH_PR_URL", ""),
-        "instructions": os.environ.get("PR_WATCH_INSTRUCTIONS", ""),
-        "instructions_file": os.environ.get("PR_WATCH_INSTRUCTIONS_FILE", ""),
+        "instructions": os.environ.get("PR_WATCH_REVIEW_INSTRUCTIONS", ""),
+        "instructions_file": os.environ.get("PR_WATCH_REVIEW_INSTRUCTIONS_FILE", ""),
         "voice_instructions": os.environ.get("PR_WATCH_VOICE_INSTRUCTIONS", ""),
         "voice_instructions_file": env_or(
             "PR_WATCH_VOICE_INSTRUCTIONS_FILE", str(DEFAULT_VOICE_INSTRUCTIONS_FILE)
@@ -189,7 +125,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "escalation_model": os.environ.get("PR_WATCH_REVIEW_ESCALATION_MODEL", ""),
         "post_mode": env_or("PR_WATCH_REVIEW_POST_MODE", "auto"),
         "inline_comments": env_or("PR_WATCH_REVIEW_INLINE_COMMENTS", "true"),
-        "state_dir": env_or("PR_WATCH_STATE_DIR", str(default_state_dir("review-requests"))),
+        "state_dir": env_or("PR_WATCH_REVIEW_STATE_DIR", str(default_state_dir("review-requests"))),
         "head_oid": os.environ.get("PR_WATCH_HEAD_OID", ""),
         "direct_reviewer": "",
         "repository": os.environ.get("PR_WATCH_REPOSITORY", ""),
@@ -454,7 +390,7 @@ def main(argv: list[str]) -> int:
     workdir.mkdir(parents=True, exist_ok=True)
     try:
         repo_dir = materialize_worktree(pr_url, head_oid, workdir)
-        write_review_context(pr_url, workdir)
+        write_pr_context(pr_url, workdir)
         diff_file = write_numbered_diff(pr_url, workdir)
     except (RuntimeError, SafetyError) as exc:
         failed_record(state_dir, timestamp, pr_url, head_oid, dispatch_policy_hash, str(exc))
@@ -549,7 +485,6 @@ def main(argv: list[str]) -> int:
     notify_env = os.environ.copy()
     notify_env["PR_WATCH_HOOK"] = hook
     notify_env["PR_WATCH_NOTIFICATION_METHODS"] = notification_methods
-    notify_env["PR_WATCH_STATE_DIR"] = str(state_dir)
     notify_command = [notify, "--event", "dispatched", "--pr", pr_url, "--head-oid", head_oid, "--state-dir", str(state_dir)]
     if notification_methods:
         notify_command.extend(["--methods", notification_methods])

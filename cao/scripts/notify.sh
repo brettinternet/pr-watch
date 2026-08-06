@@ -13,7 +13,8 @@ Options:
   --pr URL               Pull-request URL (required)
   --methods METHODS      Comma-separated notification methods
   --hook PATH            Executable custom hook for the hook method
-  --state-dir PATH       Local event state (PR_WATCH_STATE_DIR; default: cao/.pr-watch)
+  --state-dir PATH       Local event state (default: cao/.pr-watch)
+  --pin-checkout PATH    Protect this checkout directory from reaper eviction
   --head-oid OID         Head revision for the lifecycle event
   --dashboard-url URL    Local CAO dashboard link for the session
   --session-name NAME    CAO session name that needs attention
@@ -27,7 +28,8 @@ event=${PR_WATCH_EVENT:-}
 pr_url=${PR_WATCH_PR_URL:-}
 methods=${PR_WATCH_NOTIFICATION_METHODS:-}
 hook=${PR_WATCH_HOOK:-}
-state_dir=${PR_WATCH_STATE_DIR:-$cao_root/.pr-watch}
+state_dir=$cao_root/.pr-watch
+pin_checkout=
 head_oid=${PR_WATCH_HEAD_OID:-}
 dashboard_url=${PR_WATCH_DASHBOARD_URL:-}
 session_name=${PR_WATCH_SESSION_NAME:-}
@@ -40,6 +42,7 @@ while (($#)); do
     --methods) methods=${2:?missing value for --methods}; shift 2 ;;
     --hook) hook=${2:?missing value for --hook}; shift 2 ;;
     --state-dir) state_dir=${2:?missing value for --state-dir}; shift 2 ;;
+    --pin-checkout) pin_checkout=${2:?missing value for --pin-checkout}; shift 2 ;;
     --head-oid) head_oid=${2:?missing value for --head-oid}; shift 2 ;;
     --dashboard-url) dashboard_url=${2:?missing value for --dashboard-url}; shift 2 ;;
     --session-name) session_name=${2:?missing value for --session-name}; shift 2 ;;
@@ -57,6 +60,10 @@ case $event in
   dispatched|approval-requested|reviewed|babysit-ready|babysit-blocked|permission-required) ;;
   *) printf 'Unsupported lifecycle event: %s\n' "$event" >&2; exit 2 ;;
 esac
+
+if [[ -n $pin_checkout && -d $pin_checkout ]]; then
+  : > "$pin_checkout/.pr-watch-pinned"
+fi
 
 if [[ -z $methods ]]; then
   if [[ -n $hook ]]; then

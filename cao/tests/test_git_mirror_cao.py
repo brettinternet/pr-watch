@@ -81,6 +81,33 @@ class GitMirrorTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "not clean"):
                     git_mirror.materialize_worktree(PR, "head-seven", checkout_dir)
 
+    def test_babysit_worktree_creates_unique_branch_and_skips_present_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            checkout_dir = Path(directory)
+            mirror = checkout_dir / "mirror.git"
+            head = subprocess.CompletedProcess([], 0, "head-seven\n", "")
+            with mock.patch.object(git_mirror, "ensure_mirror", return_value=mirror), mock.patch.object(
+                git_mirror, "mirror_lock", return_value=nullcontext()
+            ), mock.patch.object(git_mirror, "run_checked", return_value=head) as run:
+                repo_dir = git_mirror.materialize_babysit_worktree(PR, "head-seven", checkout_dir)
+
+        self.assertEqual(repo_dir, checkout_dir / "repo")
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertNotIn(["git", "-C", str(mirror), "fetch", "origin", "+head-seven:refs/pr-watch/head-seven"], commands)
+        self.assertEqual(
+            commands[-2],
+            ["git", "-C", str(checkout_dir / "repo"), "checkout", "-b", "pr-watch/head-seven"],
+        )
+
+    def test_babysit_worktree_reuses_dirty_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            checkout_dir = Path(directory)
+            repo_dir = checkout_dir / "repo"
+            (repo_dir / ".git").mkdir(parents=True)
+            with mock.patch.object(git_mirror, "run_checked") as run:
+                self.assertEqual(git_mirror.materialize_babysit_worktree(PR, "head-seven", checkout_dir), repo_dir)
+            run.assert_not_called()
+
     def test_repository_slug_escapes_hyphens_without_colliding(self) -> None:
         self.assertNotEqual(
             git_mirror.repository_slug("https://github.com/foo-bar/baz/pull/1"),

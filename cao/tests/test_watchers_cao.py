@@ -64,8 +64,8 @@ class WatchersCaoTests(unittest.TestCase):
                 os.environ,
                 common
                 | {
-                    "PR_WATCH_INSTRUCTIONS": "Inline task instructions.",
-                    "PR_WATCH_INSTRUCTIONS_FILE": str(task_file),
+                    "PR_WATCH_REVIEW_INSTRUCTIONS": "Inline task instructions.",
+                    "PR_WATCH_REVIEW_INSTRUCTIONS_FILE": str(task_file),
                 },
                 clear=True,
             ):
@@ -153,8 +153,8 @@ class WatchersCaoTests(unittest.TestCase):
                 subprocess.CompletedProcess([], 0, "", ""),
             ]
             inherited_instructions = {
-                "PR_WATCH_INSTRUCTIONS": "inherited inline instructions",
-                "PR_WATCH_INSTRUCTIONS_FILE": "inherited-task.md",
+                "PR_WATCH_REVIEW_INSTRUCTIONS": "inherited inline instructions",
+                "PR_WATCH_REVIEW_INSTRUCTIONS_FILE": "inherited-task.md",
                 "PR_WATCH_VOICE_INSTRUCTIONS": "inherited voice instructions",
                 "PR_WATCH_VOICE_INSTRUCTIONS_FILE": "inherited-voice.md",
             }
@@ -167,8 +167,8 @@ class WatchersCaoTests(unittest.TestCase):
             self.assertNotIn("--target", dispatch_command)
             dispatch_environment = run.call_args_list[-1].kwargs["env"]
             for name in (
-                "PR_WATCH_INSTRUCTIONS",
-                "PR_WATCH_INSTRUCTIONS_FILE",
+                "PR_WATCH_REVIEW_INSTRUCTIONS",
+                "PR_WATCH_REVIEW_INSTRUCTIONS_FILE",
                 "PR_WATCH_VOICE_INSTRUCTIONS",
                 "PR_WATCH_VOICE_INSTRUCTIONS_FILE",
             ):
@@ -213,6 +213,7 @@ class WatchersCaoTests(unittest.TestCase):
                 "PR_WATCH_VOICE_INSTRUCTIONS_FILE",
             ):
                 self.assertNotIn(name, dispatch_environment)
+            self.assertIn("--all-repositories", run.call_args_list[-1].args[0])
 
     def test_record_event_only_writes_local_jsonl(self) -> None:
         with tempfile.TemporaryDirectory() as state:

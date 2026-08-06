@@ -259,6 +259,21 @@ def live_checkout_names(observed: list[tuple[str, dict[str, Any]]]) -> set[str]:
     return live
 
 
+def live_pr_urls() -> set[str]:
+    """Return canonical PR URLs that still have a live PR Watch terminal."""
+    live: set[str] = set()
+    for session_name, _terminal in pr_watch_terminals():
+        record = dispatch_record(session_name)
+        pr_url = record.get("pr_url") if isinstance(record, dict) else None
+        if not isinstance(pr_url, str):
+            continue
+        try:
+            live.add(canonicalize_pr_url(pr_url))
+        except SafetyError:
+            continue
+    return live
+
+
 def evict_checkouts(live: set[str], *, grace_seconds: int, dry_run: bool) -> int:
     """Evict idle, unclaimed reviewer worktrees without touching shared mirrors."""
     try:
@@ -269,6 +284,8 @@ def evict_checkouts(live: set[str], *, grace_seconds: int, dry_run: bool) -> int
     evicted = 0
     for checkout in checkouts:
         if not checkout.is_dir() or checkout.name in live:
+            continue
+        if (checkout / git_mirror.PIN_MARKER_NAME).exists():
             continue
         try:
             idle_for = now - checkout.stat().st_mtime
@@ -368,7 +385,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--stall-seconds",
         type=int,
-        default=int(os.environ.get("PR_WATCH_HEARTBEAT_STALE_AFTER") or DEFAULT_STALL_SECONDS),
+        default=int(os.environ.get("PR_WATCH_SESSION_STALL_SECONDS") or DEFAULT_STALL_SECONDS),
         help="Unchanged-output age before a session counts as stalled.",
     )
     parser.add_argument("--dry-run", action="store_true", help="Report only; reap nothing.")
