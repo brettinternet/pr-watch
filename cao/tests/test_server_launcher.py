@@ -28,7 +28,7 @@ class ServerLauncherTests(unittest.TestCase):
         self._executable("herdr", "#!/bin/sh\nexit 0\n")
         self._executable("trash", "#!/bin/sh\nexec /bin/rm -f \"$@\"\n")
         self.environment = {
-            "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
+            "PATH": str(self.bin) + os.pathsep + "/usr/bin:/bin",
             "CAO_HOME_DIR": str(self.root / "cao-home"),
             "CAO_SERVER_PORT": "19983",
             "FAKE_HEALTH": str(self.health),

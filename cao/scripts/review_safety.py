@@ -10,6 +10,7 @@ import math
 import os
 import re
 import secrets
+import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
@@ -27,6 +28,7 @@ SAFETY_EXIT_CODE = 77
 PR_PATTERN = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)$")
 SCOPE_VARS = ("PR_WATCH_REPOSITORY", "PR_WATCH_ORGANIZATION", "PR_WATCH_USER")
 OWNER_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
+DEDUP_MARKER = re.compile(r"<!-- pr-watch-dedup: ([a-f0-9]{12}) -->")
 
 
 class SafetyError(RuntimeError):
@@ -309,18 +311,84 @@ def canonical_review(value: object, *, inline_comments: bool | None = None) -> d
         anchors.add(anchor)
         normalized_comments.append({"path": path, "line": line, "side": side, "body": comment_body.rstrip("\n")})
     normalized_body = body.rstrip("\n")
-    if event == "APPROVE" and normalized_comments:
-        raise SafetyError("Approval reviews cannot contain comments")
     if event == "COMMENT" and not normalized_body:
         raise SafetyError("Comment reviews require a body")
-    if inline_comments is True:
-        if event == "APPROVE" and normalized_body:
-            raise SafetyError("Inline-enabled approval reviews must have an empty body")
-        if event == "COMMENT" and not normalized_comments:
-            raise SafetyError("Inline-enabled comment reviews require inline comments")
+    if inline_comments is True and event == "COMMENT" and not normalized_comments:
+        raise SafetyError("Inline-enabled comment reviews require inline comments")
     normalized_comments.sort(key=lambda comment: (comment["path"], comment["line"], comment["side"], comment["body"]))
     return {"event": event, "body": normalized_body, "commit_id": commit_id.strip(), "comments": normalized_comments}
 
+
+def validate_anchors(review: Mapping[str, Any], anchors: Mapping[str, tuple[set[int], set[int]]]) -> None:
+    """Reject inline comments that cannot be anchored to the pinned diff."""
+    comments = review.get("comments")
+    if not isinstance(comments, list):
+        raise SafetyError("Review comments must be an array")
+    for comment in comments:
+        path = str(comment["path"])
+        line = int(comment["line"])
+        side = str(comment["side"])
+        file_anchors = anchors.get(path)
+        if file_anchors is None:
+            raise SafetyError(f"Review comment path is not changed by this pull request: {path}")
+        legal = file_anchors[0] if side == "RIGHT" else file_anchors[1]
+        if line not in legal:
+            raise SafetyError(f"Review comment anchor is not in the pinned diff: {path}:{line} {side}")
+
+
+
+# Marker-based inline dedup follows Qodo PR-Agent (MIT), pr_agent/algo/inline_comment_dedup.py.
+def comment_fingerprint(path: str, line: int, body: str) -> str:
+    """Hash the stable prefix of an inline finding's location and prose."""
+    normalized = re.sub(r"\s+", " ", body).strip().lower()[:80]
+    return hashlib.sha256(f"{path}|{line}|{normalized}".encode("utf-8")).hexdigest()[:12]
+
+
+def posted_fingerprints(pr_url: str) -> set[str]:
+    """Read dedup markers embedded in existing PR review comments."""
+    canonical = canonicalize_pr_url(pr_url)
+    repository, number = canonical.removeprefix("https://github.com/").split("/pull/", 1)
+    try:
+        result = subprocess.run(
+            ["gh", "api", "--paginate", "--slurp", f"repos/{repository}/pulls/{number}/comments"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise SafetyError(f"Could not read posted review comments: {exc}") from exc
+    if result.returncode:
+        raise SafetyError(result.stderr.strip() or "Could not read posted review comments")
+    try:
+        pages = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise SafetyError("GitHub returned malformed posted review comments") from exc
+    if not isinstance(pages, list) or not all(isinstance(page, list) and all(isinstance(comment, dict) for comment in page) for page in pages):
+        raise SafetyError("GitHub returned malformed posted review comments")
+    return {
+        marker
+        for page in pages
+        for comment in page
+        if isinstance(body := comment.get("body"), str)
+        for marker in DEDUP_MARKER.findall(body)
+    }
+
+
+def deduplicate_review_comments(review: Mapping[str, Any], posted: set[str]) -> dict[str, Any]:
+    """Drop posted inline findings and mark each new one for future runs."""
+    comments = review.get("comments")
+    if not isinstance(comments, list):
+        raise SafetyError("Review comments must be an array")
+    surviving: list[dict[str, Any]] = []
+    for comment in comments:
+        path = str(comment["path"])
+        line = int(comment["line"])
+        body = str(comment["body"])
+        fingerprint = comment_fingerprint(path, line, body)
+        if fingerprint not in posted:
+            surviving.append({**comment, "body": f"{body}\n\n<!-- pr-watch-dedup: {fingerprint} -->"})
+    return {**review, "comments": surviving}
 
 def review_digest(review: object) -> str:
     canonical = canonical_review(review)

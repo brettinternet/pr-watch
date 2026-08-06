@@ -52,16 +52,26 @@ def map_provider(name: str) -> str:
         raise ValueError(f"Unsupported provider {name!r}; expected one of: {supported}") from exc
 
 
-def work_session_name(work_type: str, pr_url: str, head_oid: str) -> str:
-    """Build a readable, per-revision CAO session name for a canonical PR URL."""
-    repository, number = pr_url.removeprefix("https://github.com/").rsplit("/pull/", 1)
+def work_revision(head_oid: str) -> str:
+    """Return the filesystem-safe revision suffix used for CAO work."""
     revision = re.sub(r"[^A-Za-z0-9_.-]+", "-", head_oid).strip("-")[:12]
     if head_oid and not revision:
-        revision = hashlib.sha256(head_oid.encode()).hexdigest()[:12]
-    parts = [work_type, repository.replace("/", "-"), number]
-    if revision:
+        return hashlib.sha256(head_oid.encode()).hexdigest()[:12]
+    return revision
+
+
+def work_directory_name(pr_url: str, head_oid: str) -> str:
+    """Build a per-revision work-directory name for a canonical PR URL."""
+    repository, number = pr_url.removeprefix("https://github.com/").rsplit("/pull/", 1)
+    parts = [repository.replace("/", "-"), number]
+    if revision := work_revision(head_oid):
         parts.append(revision)
     return "-".join(parts)
+
+
+def work_session_name(work_type: str, pr_url: str, head_oid: str) -> str:
+    """Build a readable, per-revision CAO session name for a canonical PR URL."""
+    return "-".join((work_type, work_directory_name(pr_url, head_oid)))
 
 SUPPORTED_NOTIFICATION_METHODS = frozenset({"hook", "pushover", "macos"})
 

@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from pr_diff import pull_request_anchors
+
 from review_safety import (
     SAFETY_EXIT_CODE,
     SafetyError,
@@ -16,10 +18,13 @@ from review_safety import (
     canonical_review,
     canonicalize_pr_url,
     consume_authorization,
+    deduplicate_review_comments,
     direct_reviewer_requested,
+    posted_fingerprints,
     read_authorization,
     requested_reviewers_endpoint,
     restore_authorization_after_rejected_publication,
+    validate_anchors,
 )
 
 USAGE = "Usage: scripts/publish-review.sh --authorization TOKEN --pr URL [--head-oid SHA] [--direct-reviewer LOGIN] --review-file PATH"
@@ -138,13 +143,19 @@ def main(argv: list[str]) -> int:
             raise SafetyError("Review authorization has an unsupported post mode")
         if not review_file:
             raise SafetyError("Automatic publication requires --review-file")
-        review = _review_from_file(review_file, inline_comments=authorization_inline_comments(record))
+        inline_comments = authorization_inline_comments(record)
+        review = _review_from_file(review_file, inline_comments=inline_comments)
         current_head, state = _head_and_state(canonical)
         if state != "OPEN":
             raise SafetyError(f"The PR is {state.lower()}; publication is closed")
         authorized_head = str(record.get("head_oid", ""))
         if not authorized_head or authorized_head != current_head or review["commit_id"] != current_head or (supplied_head and supplied_head != current_head):
             raise SafetyError("Review is stale: authorization, draft, and GitHub head must match")
+        validate_anchors(review, pull_request_anchors(canonical))
+        review = deduplicate_review_comments(review, posted_fingerprints(canonical))
+        if review["event"] == "COMMENT" and inline_comments and not review["comments"]:
+            print("Every finding was already posted on this pull request; nothing new to publish.")
+            return 0
         consume_authorization(token, canonical, direct_reviewer=direct_reviewer)
     except SafetyError as exc:
         print(str(exc), file=sys.stderr)
