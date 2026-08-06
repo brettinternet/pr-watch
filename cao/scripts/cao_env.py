@@ -15,6 +15,8 @@ PROVIDER_MAP: dict[str, str] = {
     "codex": "codex",
     "mock": "mock_cli",
 }
+
+PROFILE_NAMES: tuple[str, ...] = ("pr-watch-reviewer", "pr-watch-babysitter", "pr-watch-consultant")
 _STATE_KINDS = frozenset({"review-requests", "owned-prs"})
 _CAO_COMMANDS = frozenset({"cao", "cao-server"})
 
@@ -150,12 +152,12 @@ def cao_command(args: Sequence[str], **kwargs: Any) -> subprocess.CompletedProce
     return subprocess.run(command, env=environment, **kwargs)
 
 
-def install_agent_profile(profile_name: str, model: str = "") -> None:
-    """Install a profile, optionally overriding its model for this environment."""
+def install_agent_profile(profile_name: str, provider: str, model: str = "") -> None:
+    """Install a profile for a provider, optionally overriding its model."""
     source = cao_root() / "agents" / f"{profile_name}.md"
     normalized_model = model.strip()
     if not normalized_model:
-        _install_profile(source, profile_name)
+        _install_profile(source, profile_name, provider)
         return
 
     source_text = source.read_text(encoding="utf-8")
@@ -167,12 +169,12 @@ def install_agent_profile(profile_name: str, model: str = "") -> None:
     with tempfile.TemporaryDirectory() as directory:
         profile = Path(directory) / source.name
         profile.write_text(materialized, encoding="utf-8")
-        _install_profile(profile, profile_name)
+        _install_profile(profile, profile_name, provider)
 
 
-def _install_profile(profile: Path, profile_name: str) -> None:
+def _install_profile(profile: Path, profile_name: str, provider: str) -> None:
     try:
-        installed = cao_command(["install", str(profile)], capture_output=True, text=True, check=False)
+        installed = cao_command(["install", str(profile), "--provider", provider], capture_output=True, text=True, check=False)
     except OSError as error:
         raise RuntimeError(f"Unable to install CAO profile {profile_name}: {error}") from error
     if installed.returncode:

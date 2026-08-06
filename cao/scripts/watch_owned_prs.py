@@ -47,6 +47,7 @@ Options:
   --hook PATH                Executable notification hook (PR_WATCH_HOOK)
   --provider NAME            opencode, claude, codex, or mock (PR_WATCH_PROVIDER; default: opencode)
   --model MODEL             Override the babysitter model (PR_WATCH_BABYSIT_MODEL; default: provider active model)
+  --escalation-model MODEL Model for escalated consults (PR_WATCH_BABYSIT_ESCALATION_MODEL; default: escalation disabled)
   --state-dir PATH           Local state (default: cao/.pr-watch/owned-prs)
   -h, --help                 Show this help
 
@@ -74,6 +75,7 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         "hook": env_default("PR_WATCH_HOOK"),
         "provider": env_default("PR_WATCH_PROVIDER", "opencode"),
         "model": env_default("PR_WATCH_BABYSIT_MODEL"),
+        "escalation_model": env_default("PR_WATCH_BABYSIT_ESCALATION_MODEL"),
         "state_dir": env_default("PR_WATCH_BABYSIT_STATE_DIR", str(default_state_dir("owned-prs"))),
     }
     cli_blocklists = {"organizations": [], "users": [], "repositories": []}
@@ -90,6 +92,7 @@ def parse_args(argv: list[str]) -> dict[str, object]:
         "--hook": "hook",
         "--provider": "provider",
         "--model": "model",
+        "--escalation-model": "escalation_model",
         "--state-dir": "state_dir",
     }
     cli_scope = ""
@@ -217,6 +220,7 @@ class OwnedPRWatcher(PollingWatcher):
                 ),
                 provider=str(config["provider"]),
                 model=str(config.get("model", "")).strip(),
+                escalation_model=str(config.get("escalation_model", "")).strip(),
                 reviewer=str(config["reviewer"]),
                 notification_hook=str(config.get("hook", "")),
                 notification_methods=str(config.get("notification_methods", "")),
@@ -309,6 +313,7 @@ class OwnedPRWatcher(PollingWatcher):
                 str(self.config.get("voice_instructions_file", DEFAULT_VOICE_INSTRUCTIONS_FILE)),
                 "--provider", str(self.config["provider"]),
                 "--model", str(self.config["model"]),
+                "--escalation-model", str(self.config["escalation_model"]),
                 "--state-dir", str(self.state_dir),
                 "--head-oid", head_oid,
             ]
@@ -322,6 +327,7 @@ class OwnedPRWatcher(PollingWatcher):
                 "PR_WATCH_VOICE_INSTRUCTIONS",
                 "PR_WATCH_VOICE_INSTRUCTIONS_FILE",
                 "PR_WATCH_BABYSIT_MODEL",
+                "PR_WATCH_BABYSIT_ESCALATION_MODEL",
             ):
                 dispatch_environment.pop(name, None)
             result = self.run_command(

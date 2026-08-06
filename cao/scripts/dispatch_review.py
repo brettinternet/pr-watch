@@ -50,6 +50,7 @@ PR URL: $pr_url
 Head OID: $head_oid
 Direct reviewer: $direct_reviewer
 Post mode: $post_mode
+Escalation model: $escalation_model
 Inline comments: $inline_comments
 Authorization token: $authorization
 Notification methods: $notification_methods
@@ -150,6 +151,7 @@ Options:
   --hook PATH              Executable notification hook (PR_WATCH_HOOK)
   --provider NAME          opencode, claude, codex, or mock (PR_WATCH_PROVIDER; default: opencode)
   --model MODEL            Override the reviewer model (PR_WATCH_REVIEW_MODEL; default: provider active model)
+  --escalation-model MODEL Model for escalated consults (PR_WATCH_REVIEW_ESCALATION_MODEL; default: escalation disabled)
   --post-mode MODE         auto or approval (PR_WATCH_REVIEW_POST_MODE; default: auto)
   --state-dir PATH         Local event state (default: cao/.pr-watch/review-requests)
   --head-oid OID           Head revision for durable dispatch evidence
@@ -184,6 +186,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "hook": os.environ.get("PR_WATCH_HOOK", ""),
         "provider": env_or("PR_WATCH_PROVIDER", "opencode"),
         "model": os.environ.get("PR_WATCH_REVIEW_MODEL", ""),
+        "escalation_model": os.environ.get("PR_WATCH_REVIEW_ESCALATION_MODEL", ""),
         "post_mode": env_or("PR_WATCH_REVIEW_POST_MODE", "auto"),
         "inline_comments": env_or("PR_WATCH_REVIEW_INLINE_COMMENTS", "true"),
         "state_dir": env_or("PR_WATCH_STATE_DIR", str(default_state_dir("review-requests"))),
@@ -203,6 +206,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "--hook": "hook",
         "--provider": "provider",
         "--model": "model",
+        "--escalation-model": "escalation_model",
         "--post-mode": "post_mode",
         "--state-dir": "state_dir",
         "--head-oid": "head_oid",
@@ -378,7 +382,9 @@ def main(argv: list[str]) -> int:
     provider = str(values["provider"])
     try:
         cao_provider = map_provider(provider)
-        install_agent_profile("pr-watch-reviewer", str(values["model"]))
+        install_agent_profile("pr-watch-reviewer", cao_provider, str(values["model"]))
+        if str(values["escalation_model"]).strip():
+            install_agent_profile("pr-watch-consultant", cao_provider)
     except (RuntimeError, ValueError) as exc:
         return fail(str(exc), 1)
     post_mode = str(values["post_mode"])
@@ -420,6 +426,7 @@ def main(argv: list[str]) -> int:
         instructions=instructions,
         provider=provider,
         model=str(values["model"]).strip(),
+        escalation_model=str(values["escalation_model"]).strip(),
         reviewer=direct_reviewer,
         post_mode=post_mode,
         inline_comments=str(values["inline_comments"]),
@@ -465,6 +472,7 @@ def main(argv: list[str]) -> int:
         direct_reviewer=direct_reviewer or "none",
         direct_reviewer_arg=direct_reviewer,
         post_mode=post_mode,
+        escalation_model=str(values["escalation_model"]).strip() or "none",
         inline_comments=str(values["inline_comments"]),
         authorization=review_authorization,
         notification_hook=notification_hook,

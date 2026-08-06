@@ -20,8 +20,7 @@ tasks:
     desc: Install CAO profiles and start the local dashboard server
     cmds:
       - task: create-env-file
-      - cao install ./agents/pr-watch-reviewer.md
-      - cao install ./agents/pr-watch-babysitter.md
+      - ./scripts/install_profiles.py
       - ./scripts/install_opencode_session_failure_plugin.py
       - ./scripts/server.sh start
   server:start:

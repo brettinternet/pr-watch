@@ -32,6 +32,7 @@ BABYSIT_MESSAGE_TEMPLATE = Template(
 PR URL: $pr_url
 Head OID: $head_oid
 Reviewer: $reviewer
+Escalation model: $escalation_model
 Notification methods: $notification_methods
 State directory: $state_dir
 
@@ -58,6 +59,7 @@ Options:
   --hook PATH              Executable notification hook
   --provider NAME          opencode, claude, codex, or mock (default: opencode)
   --model MODEL            Override the babysitter model (PR_WATCH_BABYSIT_MODEL; default: provider active model)
+  --escalation-model MODEL Model for escalated consults (PR_WATCH_BABYSIT_ESCALATION_MODEL; default: escalation disabled)
   --state-dir PATH         Local state (default: cao/.pr-watch/owned-prs)
   --head-oid OID           Initial PR head for durable dispatch evidence
   -h, --help               Show this help
@@ -78,6 +80,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "hook": os.environ.get("PR_WATCH_HOOK", ""),
         "provider": os.environ.get("PR_WATCH_PROVIDER") or "opencode",
         "model": os.environ.get("PR_WATCH_BABYSIT_MODEL", ""),
+        "escalation_model": os.environ.get("PR_WATCH_BABYSIT_ESCALATION_MODEL", ""),
         "state_dir": os.environ.get("PR_WATCH_BABYSIT_STATE_DIR") or str(default_state_dir("owned-prs")),
         "head_oid": os.environ.get("PR_WATCH_HEAD_OID", ""),
     }
@@ -91,6 +94,7 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
         "--hook": "hook",
         "--provider": "provider",
         "--model": "model",
+        "--escalation-model": "escalation_model",
         "--state-dir": "state_dir",
         "--head-oid": "head_oid",
     }
@@ -172,7 +176,9 @@ def main(argv: list[str]) -> int:
     provider = str(values["provider"])
     try:
         cao_provider = map_provider(provider)
-        install_agent_profile("pr-watch-babysitter", str(values["model"]))
+        install_agent_profile("pr-watch-babysitter", cao_provider, str(values["model"]))
+        if str(values["escalation_model"]).strip():
+            install_agent_profile("pr-watch-consultant", cao_provider)
     except (RuntimeError, ValueError) as error:
         return fail(str(error), 1)
     head_oid = str(values["head_oid"])
@@ -181,6 +187,7 @@ def main(argv: list[str]) -> int:
         instructions=str(values["instructions"]),
         provider=provider,
         model=str(values["model"]).strip(),
+        escalation_model=str(values["escalation_model"]).strip(),
         reviewer=reviewer,
         notification_hook=hook,
         notification_methods=notification_methods,
@@ -207,6 +214,7 @@ def main(argv: list[str]) -> int:
         head_oid=head_oid or "unknown",
         head_oid_arg=head_oid,
         reviewer=reviewer or "none",
+        escalation_model=str(values["escalation_model"]).strip() or "none",
         notification_methods=notification_methods or "none",
         state_dir=str(state_dir),
         instructions=str(values["instructions"]),

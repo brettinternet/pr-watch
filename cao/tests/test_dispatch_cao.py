@@ -77,7 +77,9 @@ class DispatchCaoTests(unittest.TestCase):
             os.environ,
             {
                 "PR_WATCH_REVIEW_MODEL": "openai/gpt-5.4",
+                "PR_WATCH_REVIEW_ESCALATION_MODEL": "anthropic/claude-opus-4-6",
                 "PR_WATCH_BABYSIT_MODEL": "anthropic/claude-sonnet-4-6",
+                "PR_WATCH_BABYSIT_ESCALATION_MODEL": "anthropic/claude-opus-4-6",
             },
             clear=True,
         ):
@@ -89,6 +91,8 @@ class DispatchCaoTests(unittest.TestCase):
         assert review_values is not None
         assert babysit_values is not None
         self.assertEqual(review_values["model"], "openai/gpt-5.5")
+        self.assertEqual(review_values["escalation_model"], "anthropic/claude-opus-4-6")
+        self.assertEqual(babysit_values["escalation_model"], "anthropic/claude-opus-4-6")
         self.assertEqual(babysit_values["model"], "anthropic/claude-sonnet-4-6")
 
 
@@ -130,6 +134,8 @@ class DispatchCaoTests(unittest.TestCase):
                             "mock",
                             "--post-mode",
                             "approval",
+                            "--escalation-model",
+                            "anthropic/claude-opus-4-6",
                             "--head-oid",
                             "head-seven",
                             "--direct-reviewer",
@@ -140,8 +146,13 @@ class DispatchCaoTests(unittest.TestCase):
                     ),
                     0,
                 )
-            install.assert_called_once_with("pr-watch-reviewer", "openai/gpt-5.4")
-
+            self.assertEqual(
+                install.call_args_list,
+                [
+                    mock.call("pr-watch-reviewer", "mock_cli", "openai/gpt-5.4"),
+                    mock.call("pr-watch-consultant", "mock_cli"),
+                ],
+            )
             command = launch.call_args.args[0]
             self.assertEqual(
                 command[:13],
@@ -174,6 +185,7 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertIn("Direct reviewer: brett", message)
             self.assertTrue((fixture_root / ".work" / "checkouts" / "acme-widgets-7-head-seven").is_dir())
 
+            self.assertIn("Escalation model: anthropic/claude-opus-4-6", message)
             record = json.loads((Path(state) / "dispatches.jsonl").read_text(encoding="utf-8"))
             self.assertEqual(record["session_name"], "cao-review-session")
             self.assertEqual(record["dashboard_url"], "http://localhost:9988")
@@ -289,7 +301,7 @@ class DispatchCaoTests(unittest.TestCase):
                 dispatch_review,
                 "cao_command",
                 return_value=subprocess.CompletedProcess(["cao"], 0, "Session created: review-session\n", ""),
-            ) as launch, mock.patch.object(dispatch_review, "install_agent_profile"), mock.patch.object(dispatch_review.subprocess, "run"):
+            ) as launch, mock.patch.object(dispatch_review, "install_agent_profile") as install, mock.patch.object(dispatch_review.subprocess, "run"):
                 self.assertEqual(
                     dispatch_review.main(
                         [
@@ -313,6 +325,8 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertIn('--methods "pushover"', message)
             self.assertIn("request-review-approval.sh", message)
             self.assertIn("notify.sh --event reviewed", message)
+            self.assertIn("Escalation model: none", message)
+            install.assert_called_once_with("pr-watch-reviewer", "mock_cli", "")
 
     def test_babysit_launch_uses_fixed_profile_and_records_session(self) -> None:
         with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
@@ -337,6 +351,8 @@ class DispatchCaoTests(unittest.TestCase):
                             "@octocat",
                             "--provider",
                             "claude",
+                            "--escalation-model",
+                            "anthropic/claude-opus-4-6",
                             "--head-oid",
                             "head-seven",
                             "--state-dir",
@@ -345,7 +361,13 @@ class DispatchCaoTests(unittest.TestCase):
                     ),
                     0,
                 )
-            install.assert_called_once_with("pr-watch-babysitter", "")
+            self.assertEqual(
+                install.call_args_list,
+                [
+                    mock.call("pr-watch-babysitter", "claude_code", ""),
+                    mock.call("pr-watch-consultant", "claude_code"),
+                ],
+            )
             command = launch.call_args.args[0]
             self.assertEqual(
                 command[0:13],
@@ -372,6 +394,7 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertIn("--event babysit-blocked", command[-1])
             self.assertNotIn("babysit-ready|babysit-blocked", command[-1])
             self.assertIn(str(fixture_root / "scripts" / "notify.sh"), command[-1])
+            self.assertIn("Escalation model: anthropic/claude-opus-4-6", command[-1])
             record = json.loads((Path(state) / "dispatches.jsonl").read_text(encoding="utf-8"))
             self.assertEqual(record["session_name"], "babysit-session")
     def test_babysit_message_forwards_explicit_hook_to_final_notify(self) -> None:
@@ -386,7 +409,7 @@ class DispatchCaoTests(unittest.TestCase):
                 dispatch_babysit,
                 "cao_command",
                 return_value=subprocess.CompletedProcess(["cao"], 0, "Session created: babysit-session\n", ""),
-            ) as launch, mock.patch.object(dispatch_babysit, "install_agent_profile"), mock.patch.object(dispatch_babysit.subprocess, "run"):
+            ) as launch, mock.patch.object(dispatch_babysit, "install_agent_profile") as install, mock.patch.object(dispatch_babysit.subprocess, "run"):
                 self.assertEqual(
                     dispatch_babysit.main(
                         [
@@ -407,6 +430,8 @@ class DispatchCaoTests(unittest.TestCase):
             message = launch.call_args.args[0][-1]
             self.assertIn(f"--hook {shlex.quote(str(hook))}", message)
             self.assertIn('--methods "hook"', message)
+            self.assertIn("Escalation model: none", message)
+            install.assert_called_once_with("pr-watch-babysitter", "mock_cli", "")
 
     def test_babysit_watcher_and_dispatcher_share_policy_hash_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as inputs:
@@ -437,6 +462,8 @@ class DispatchCaoTests(unittest.TestCase):
                         "mock",
                         "--model",
                         "openai/gpt-5.4",
+                        "--escalation-model",
+                        "anthropic/claude-opus-4-6",
                         "--hook",
                         str(hook),
                         "--state-dir",
@@ -453,6 +480,7 @@ class DispatchCaoTests(unittest.TestCase):
                 ),
                 provider="mock",
                 model="openai/gpt-5.4",
+                escalation_model="anthropic/claude-opus-4-6",
                 reviewer="octocat",
                 post_mode="",
                 inline_comments="",
@@ -484,6 +512,8 @@ class DispatchCaoTests(unittest.TestCase):
                             "mock",
                             "--model",
                             "openai/gpt-5.4",
+                            "--escalation-model",
+                            "anthropic/claude-opus-4-6",
                             "--hook",
                             str(hook),
                             "--state-dir",
@@ -529,6 +559,8 @@ class DispatchCaoTests(unittest.TestCase):
                         "mock",
                         "--model",
                         "anthropic/claude-sonnet-4-6",
+                        "--escalation-model",
+                        "anthropic/claude-opus-4-6",
                         "--post-mode",
                         "approval",
                         "--hook",
@@ -550,6 +582,7 @@ class DispatchCaoTests(unittest.TestCase):
                 provider="mock",
                 reviewer="octocat",
                 model="anthropic/claude-sonnet-4-6",
+                escalation_model="anthropic/claude-opus-4-6",
                 post_mode="approval",
                 inline_comments="false",
                 notification_hook=str(hook),
@@ -582,6 +615,8 @@ class DispatchCaoTests(unittest.TestCase):
                             "mock",
                             "--model",
                             "anthropic/claude-sonnet-4-6",
+                            "--escalation-model",
+                            "anthropic/claude-opus-4-6",
                             "--post-mode",
                             "approval",
                             "--hook",

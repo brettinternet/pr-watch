@@ -60,6 +60,7 @@ Options:
   --hook PATH               Executable notification hook (PR_WATCH_HOOK)
   --provider NAME           opencode, claude, codex, or mock (PR_WATCH_PROVIDER; default: opencode)
   --model MODEL            Override the reviewer model (PR_WATCH_REVIEW_MODEL; default: provider active model)
+  --escalation-model MODEL Model for escalated consults (PR_WATCH_REVIEW_ESCALATION_MODEL; default: escalation disabled)
   --post-mode MODE          auto or approval (PR_WATCH_REVIEW_POST_MODE; default: auto)
   --state-dir PATH          Local dispatch state (default: cao/.pr-watch/review-requests)
   --timeout SECONDS         Wait before each new review dispatch, 0–2147483647 (PR_WATCH_REVIEW_TIMEOUT; default: 0)
@@ -98,6 +99,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "hook": env_default("PR_WATCH_HOOK"),
         "provider": env_default("PR_WATCH_PROVIDER", "opencode"),
         "model": env_default("PR_WATCH_REVIEW_MODEL"),
+        "escalation_model": env_default("PR_WATCH_REVIEW_ESCALATION_MODEL"),
         "post_mode": env_default("PR_WATCH_REVIEW_POST_MODE", "auto"),
         "inline_comments": env_default("PR_WATCH_REVIEW_INLINE_COMMENTS", "true"),
         "state_dir": env_default("PR_WATCH_STATE_DIR", str(default_state_dir("review-requests"))),
@@ -117,6 +119,7 @@ def parse_args(argv: list[str]) -> dict[str, object] | None:
         "--voice-instructions-file": "voice_instructions_file",
         "--hook": "hook", "--provider": "provider",
         "--model": "model",
+        "--escalation-model": "escalation_model",
         "--post-mode": "post_mode",
         "--state-dir": "state_dir", "--timeout": "timeout_seconds",
         "--timeout-minutes": "timeout_minutes", "--jitter": "jitter_seconds",
@@ -312,6 +315,7 @@ class ReviewRequestWatcher(PollingWatcher):
                 ),
                 provider=str(config["provider"]),
                 model=str(config.get("model", "")).strip(),
+                escalation_model=str(config.get("escalation_model", "")).strip(),
                 reviewer=str(config.get("direct_reviewer", "")).strip().lower(),
                 post_mode=str(config["post_mode"]),
                 inline_comments=str(config.get("inline_comments", "true")),
@@ -331,6 +335,7 @@ class ReviewRequestWatcher(PollingWatcher):
             ),
             provider=str(self.config["provider"]),
             model=str(self.config.get("model", "")).strip(),
+            escalation_model=str(self.config.get("escalation_model", "")).strip(),
             reviewer=direct_reviewer.strip().lower(),
             post_mode=str(self.config["post_mode"]),
             inline_comments=str(self.config.get("inline_comments", "true")),
@@ -569,6 +574,7 @@ class ReviewRequestWatcher(PollingWatcher):
                 str(self.config.get("voice_instructions_file", DEFAULT_VOICE_INSTRUCTIONS_FILE)),
                 "--provider", str(self.config["provider"]),
                 "--model", str(self.config["model"]),
+                "--escalation-model", str(self.config["escalation_model"]),
                 "--post-mode", str(self.config["post_mode"]),
                 "--state-dir", str(self.state_dir),
                 "--head-oid", head_oid,
@@ -593,6 +599,7 @@ class ReviewRequestWatcher(PollingWatcher):
                 "PR_WATCH_VOICE_INSTRUCTIONS",
                 "PR_WATCH_VOICE_INSTRUCTIONS_FILE",
                 "PR_WATCH_REVIEW_MODEL",
+                "PR_WATCH_REVIEW_ESCALATION_MODEL",
             ):
                 dispatch_environment.pop(name, None)
             result = self.run_command(

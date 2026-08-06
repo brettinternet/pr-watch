@@ -140,22 +140,25 @@ class CaoEnvironmentTests(unittest.TestCase):
 
     def test_install_agent_profile_materializes_optional_model(self) -> None:
         installed_profiles: list[str] = []
+        installed_commands: list[list[str]] = []
 
         def capture(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            installed_commands.append(command)
             installed_profiles.append(Path(command[1]).read_text(encoding="utf-8"))
             return subprocess.CompletedProcess(command, 0, "", "")
 
         with mock.patch.object(cao_env, "cao_command", side_effect=capture):
-            cao_env.install_agent_profile("pr-watch-reviewer", "anthropic/claude-sonnet-4-6")
-            cao_env.install_agent_profile("pr-watch-babysitter")
+            cao_env.install_agent_profile("pr-watch-reviewer", "opencode_cli", "anthropic/claude-sonnet-4-6")
+            cao_env.install_agent_profile("pr-watch-babysitter", "opencode_cli")
 
         self.assertIn('model: "anthropic/claude-sonnet-4-6"', installed_profiles[0])
         self.assertNotIn("model:", installed_profiles[1])
+        self.assertTrue(all(["--provider", "opencode_cli"] == command[-2:] for command in installed_commands))
 
     def test_install_agent_profile_reports_command_failure(self) -> None:
         with mock.patch.object(cao_env, "cao_command", side_effect=FileNotFoundError("cao")):
             with self.assertRaisesRegex(RuntimeError, "Unable to install CAO profile pr-watch-reviewer"):
-                cao_env.install_agent_profile("pr-watch-reviewer")
+                cao_env.install_agent_profile("pr-watch-reviewer", "opencode_cli")
 
     def test_parse_session_name_is_safe(self) -> None:
         self.assertEqual(
