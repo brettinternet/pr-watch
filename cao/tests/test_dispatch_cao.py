@@ -4,6 +4,7 @@ import hashlib
 import shlex
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -195,9 +196,13 @@ class DispatchCaoTests(unittest.TestCase):
             )
             self.assertEqual(command[13], str(fixture_root / ".work" / "checkouts" / "acme-widgets-7-head-seven"))
             message = command[-1]
+            authorization_file = Path(command[13]).resolve() / "context" / "authorization"
+            authorization_file_arg = shlex.quote(str(authorization_file))
             self.assertIn("PR URL: https://github.com/acme/widgets/pull/7", message)
             self.assertIn("Head OID: head-seven", message)
-            self.assertIn("Authorization token: authorization-token", message)
+            self.assertNotIn("authorization-token", message)
+            self.assertIn(f"Authorization file: --authorization-file {authorization_file_arg}", message)
+            self.assertEqual(message.count(f"--authorization-file {authorization_file_arg}"), 3)
             self.assertIn("Post mode: approval", message)
             self.assertIn("review instructions", message)
             self.assertIn(str(fixture_root / "scripts" / "publish-review.sh"), message)
@@ -205,6 +210,9 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertIn(str(Path(state).resolve()), message)
             self.assertIn("Direct reviewer: brett", message)
             self.assertTrue((fixture_root / ".work" / "checkouts" / "acme-widgets-7-head-seven").is_dir())
+            self.assertTrue(authorization_file.is_file())
+            self.assertEqual(authorization_file.read_text(encoding="utf-8"), "authorization-token\n")
+            self.assertEqual(stat.S_IMODE(authorization_file.stat().st_mode), 0o600)
 
             self.assertIn("Escalation model: anthropic/claude-opus-4-6", message)
             record = json.loads((Path(state) / "dispatches.jsonl").read_text(encoding="utf-8"))
@@ -241,6 +249,30 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertEqual(records[-1]["event"], "failed")
             self.assertEqual(records[-1]["error"], "launch failed")
             self.assertFalse((Path(state) / "dispatches.jsonl").exists())
+
+    def test_authorization_file_write_failure_records_failed_dispatch_without_launching_reviewer(self) -> None:
+        with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
+            with mock.patch.dict(os.environ, {"PR_WATCH_REPOSITORY": "acme/widgets"}, clear=True), mock.patch.object(
+                dispatch_review, "cao_root", return_value=Path(fixture)
+            ), mock.patch.object(dispatch_review, "compose_instructions", return_value="instructions"), mock.patch.object(
+                dispatch_review,
+                "reserve_dispatch_and_issue_authorization",
+                return_value="authorization-token",
+            ), mock.patch.object(
+                dispatch_review,
+                "write_authorization_file",
+                side_effect=OSError("permission denied"),
+            ), mock.patch.object(dispatch_review, "cao_command") as launch, mock.patch.object(
+                dispatch_review, "install_agent_profile"
+            ):
+                self.assertEqual(
+                    dispatch_review.main(["--pr", PR, "--repo", "acme/widgets", "--head-oid", "head-seven", "--state-dir", state]),
+                    1,
+                )
+            launch.assert_not_called()
+            records = [json.loads(line) for line in (Path(state) / "events.jsonl").read_text().splitlines()]
+            self.assertEqual(records[-1]["event"], "failed")
+            self.assertEqual(records[-1]["error"], "Could not write review authorization file: permission denied")
 
     def test_checkout_failure_records_failed_dispatch_without_launching_reviewer(self) -> None:
         with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:

@@ -129,6 +129,94 @@ class WatchersCaoTests(unittest.TestCase):
             )
             self.assertTrue(watcher.already_dispatched("https://github.com/acme/widgets/pull/7", "head-seven"))
 
+    def test_event_delivery_failure_overrides_only_matching_dispatch_history(self) -> None:
+        pr_url = "https://github.com/acme/widgets/pull/7"
+        revision = "head-seven"
+        with tempfile.TemporaryDirectory() as state:
+            with mock.patch.dict(os.environ, {}, clear=True):
+                config = watch_review_requests.parse_args(["--repo", "acme/widgets", "--state-dir", state])
+            assert config is not None
+            watcher = watch_review_requests.ReviewRequestWatcher(config)
+            watcher.state_file.write_text(watcher.identity_key(pr_url, revision) + "\n", encoding="utf-8")
+            (Path(state) / "dispatches.jsonl").write_text(
+                json.dumps(
+                    {
+                        "event": "dispatched",
+                        "pr_url": pr_url,
+                        "head_oid": revision,
+                        "policy_hash": watcher.policy_hash,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(watcher.already_dispatched(pr_url, revision))
+
+            watcher.events_file.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "event": "delivery-failed",
+                                "pr_url": "https://github.com/acme/widgets/pull/8",
+                                "head_oid": revision,
+                                "policy_hash": watcher.policy_hash,
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "event": "delivery-failed",
+                                "pr_url": pr_url,
+                                "head_oid": "other-head",
+                                "policy_hash": watcher.policy_hash,
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "event": "delivery-failed",
+                                "pr_url": pr_url,
+                                "head_oid": revision,
+                                "policy_hash": "other-policy",
+                            }
+                        ),
+                        "not-json",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(watcher.already_dispatched(pr_url, revision))
+
+            with watcher.events_file.open("a", encoding="utf-8") as stream:
+                stream.write(
+                    json.dumps(
+                        {
+                            "event": "delivery-failed",
+                            "pr_url": pr_url,
+                            "head_oid": revision,
+                            "policy_hash": watcher.policy_hash,
+                            "session_name": "review-session",
+                            "error": "REVIEW.json was not delivered",
+                        }
+                    )
+                    + "\n"
+                )
+            self.assertFalse(watcher.already_dispatched(pr_url, revision))
+
+            with watcher.events_file.open("a", encoding="utf-8") as stream:
+                stream.write(
+                    json.dumps(
+                        {
+                            "event": "dispatched",
+                            "pr_url": pr_url,
+                            "head_oid": revision,
+                            "policy_hash": watcher.policy_hash,
+                        }
+                    )
+                    + "\n"
+                )
+            self.assertTrue(watcher.already_dispatched(pr_url, revision))
+
     def test_review_dispatch_uses_cao_script_path(self) -> None:
         pr_url = "https://github.com/acme/widgets/pull/7"
         with tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as fixture:

@@ -208,6 +208,33 @@ class PollingWatcher(ABC):
         return f"{pr_url}\t{revision}\t{self.policy_hash}"
 
     def already_dispatched(self, pr_url: str, revision: str = "") -> bool:
+        latest_event: str | None = None
+        try:
+            with self.events_file.open() as stream:
+                for line in stream:
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(item, dict):
+                        continue
+                    event = item.get("event")
+                    same_revision = not revision or item.get("head_oid") == revision
+                    if (
+                        isinstance(event, str)
+                        and event in {"delivery-failed", "dispatched"}
+                        and item.get("pr_url") == pr_url
+                        and same_revision
+                        and item.get("policy_hash") == self.policy_hash
+                    ):
+                        latest_event = event
+        except FileNotFoundError:
+            pass
+        if latest_event == "delivery-failed":
+            return False
+        if latest_event == "dispatched":
+            return True
+
         key = self.identity_key(pr_url, revision)
         try:
             with self.state_file.open() as stream:

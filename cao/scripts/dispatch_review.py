@@ -52,7 +52,7 @@ Direct reviewer: $direct_reviewer
 Post mode: $post_mode
 Escalation model: $escalation_model
 Inline comments: $inline_comments
-Authorization token: $authorization
+Authorization file: --authorization-file $authorization_file_arg
 Notification methods: $notification_methods
 State directory: $state_dir
 Review file: $review_file
@@ -64,8 +64,8 @@ Numbered diff: $diff_file
 Instructions:
 $instructions
 Use only these publication commands:
-- automatic mode: $publish_script_arg --authorization "$authorization" --pr "$pr_url" --head-oid "$head_oid" --direct-reviewer "$direct_reviewer_arg" --review-file $review_file_arg
-- approval mode: $approval_script_arg --authorization "$authorization" --pr "$pr_url" --head-oid "$head_oid" --direct-reviewer "$direct_reviewer_arg" --review-file $review_file_arg$method_arg$hook_arg
+- automatic mode: $publish_script_arg --authorization-file $authorization_file_arg --pr "$pr_url" --head-oid "$head_oid" --direct-reviewer "$direct_reviewer_arg" --review-file $review_file_arg
+- approval mode: $approval_script_arg --authorization-file $authorization_file_arg --pr "$pr_url" --head-oid "$head_oid" --direct-reviewer "$direct_reviewer_arg" --review-file $review_file_arg$method_arg$hook_arg
 After automatic publication, notify with: $notify_script_arg --event reviewed --pr "$pr_url" --head-oid "$head_oid" --state-dir $state_dir_arg$method_arg$hook_arg
 In approval mode, stage the initial draft and every user-requested revision with the supplied approval command. Never publish it yourself. The approval command reports the actual detached CAO session name and the project-scoped follow-up and tmux attach commands. A human approves a staged digest with the external approval CLI.
 """
@@ -277,6 +277,25 @@ def failed_record(
     append_jsonl(state_dir / "events.jsonl", record)
     emit_event("review.failed", pr_url, payload)
 
+def write_authorization_file(path: Path, token: str) -> None:
+    """Write a single-dispatch authorization capability with mode 0600."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        os.fchmod(descriptor, 0o600)
+        os.ftruncate(descriptor, 0)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            descriptor = -1
+            stream.write(token)
+            stream.write("\n")
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+
+
 
 def main(argv: list[str]) -> int:
     parsed, parse_code = parse_args(argv)
@@ -411,6 +430,15 @@ def main(argv: list[str]) -> int:
         failed_record(state_dir, timestamp, pr_url, head_oid, dispatch_policy_hash, str(exc))
         print(f"CAO dispatch failed for {pr_url}: {exc}", file=sys.stderr)
         return 1
+    authorization_file = (workdir / "context" / "authorization").resolve()
+    try:
+        write_authorization_file(authorization_file, review_authorization)
+    except (OSError, UnicodeError) as exc:
+        error = f"Could not write review authorization file: {exc}"
+        failed_record(state_dir, timestamp, pr_url, head_oid, dispatch_policy_hash, error)
+        print(f"CAO dispatch failed for {pr_url}: {error}", file=sys.stderr)
+        return 1
+    authorization_file_arg = shlex.quote(str(authorization_file))
     review_file = workdir / "REVIEW.json"
     notification_hook = hook or "none"
     hook_arg = f" --hook {shlex.quote(hook)}" if hook else ""
@@ -425,7 +453,7 @@ def main(argv: list[str]) -> int:
         post_mode=post_mode,
         escalation_model=str(values["escalation_model"]).strip() or "none",
         inline_comments=str(values["inline_comments"]),
-        authorization=review_authorization,
+        authorization_file_arg=authorization_file_arg,
         notification_hook=notification_hook,
         notification_methods=notification_methods or "none",
         state_dir=str(state_dir),

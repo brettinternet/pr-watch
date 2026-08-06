@@ -89,6 +89,141 @@ class ReviewSafetyCaoTests(unittest.TestCase):
                 direct_reviewer=direct_reviewer,
             )
 
+    def test_authorization_file_resolves_same_token_as_direct_input(self) -> None:
+        token = "authorization-token"
+        with tempfile.TemporaryDirectory() as directory:
+            authorization = Path(directory) / "authorization"
+            authorization.write_text(f"  {token}  \n", encoding="utf-8")
+            publish_file = publish_review.parse_args(["--authorization-file", str(authorization), "--pr", PR])
+            publish_direct = publish_review.parse_args(["--authorization", token, "--pr", PR])
+            approval_file = request_review_approval.parse_args(
+                ["--authorization-file", str(authorization), "--pr", PR, "--head-oid", HEAD, "--review-file", "review.json"]
+            )
+            approval_direct = request_review_approval.parse_args(
+                ["--authorization", token, "--pr", PR, "--head-oid", HEAD, "--review-file", "review.json"]
+            )
+        self.assertIn("--authorization-file PATH", publish_review.USAGE)
+        self.assertIn("--authorization-file PATH", request_review_approval.USAGE)
+        self.assertEqual(publish_file, publish_direct)
+        self.assertEqual(approval_file, approval_direct)
+
+    def test_authorization_sources_are_mutually_exclusive(self) -> None:
+        token = "authorization-token"
+        with tempfile.TemporaryDirectory() as directory:
+            authorization = Path(directory) / "authorization"
+            authorization.write_text(f"{token}\n", encoding="utf-8")
+            cases = (
+                (
+                    publish_review.parse_args,
+                    ["--authorization", token, "--authorization-file", str(authorization), "--pr", PR],
+                ),
+                (
+                    request_review_approval.parse_args,
+                    [
+                        "--authorization",
+                        token,
+                        "--authorization-file",
+                        str(authorization),
+                        "--pr",
+                        PR,
+                        "--head-oid",
+                        HEAD,
+                        "--review-file",
+                        "review.json",
+                    ],
+                ),
+            )
+            for parser, argv in cases:
+                with self.subTest(parser=parser), self.assertRaisesRegex(review_safety.SafetyError, "only one"):
+                    parser(argv)
+
+    def test_invalid_authorization_files_fail_before_github_operations(self) -> None:
+        token = "authorization-token"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            missing = root / "missing"
+            directory_path = root / "directory"
+            directory_path.mkdir()
+            empty = root / "empty"
+            empty.write_text("", encoding="utf-8")
+            whitespace = root / "whitespace"
+            whitespace.write_text(" \t\n", encoding="utf-8")
+            multiline = root / "multiline"
+            multiline.write_text(f"{token}\nsecond-token\n", encoding="utf-8")
+            spaced = root / "spaced"
+            spaced.write_text(f"{token} second-token\n", encoding="utf-8")
+            invalid_utf8 = root / "invalid-utf8"
+            invalid_utf8.write_bytes(b"\xff")
+            paths = (missing, directory_path, empty, whitespace, multiline, spaced, invalid_utf8)
+            for path in paths:
+                for module, argv in (
+                    (
+                        publish_review,
+                        ["--authorization-file", str(path), "--pr", PR, "--review-file", "review.json"],
+                    ),
+                    (
+                        request_review_approval,
+                        [
+                            "--authorization-file",
+                            str(path),
+                            "--pr",
+                            PR,
+                            "--head-oid",
+                            HEAD,
+                            "--review-file",
+                            "review.json",
+                        ],
+                    ),
+                ):
+                    with self.subTest(path=path.name, module=module.__name__), self.assertRaises(review_safety.SafetyError):
+                        module.parse_args(argv)
+            for module, argv in (
+                (
+                    publish_review,
+                    ["--authorization-file", str(missing), "--pr", PR, "--review-file", "review.json"],
+                ),
+                (
+                    request_review_approval,
+                    [
+                        "--authorization-file",
+                        str(missing),
+                        "--pr",
+                        PR,
+                        "--head-oid",
+                        HEAD,
+                        "--review-file",
+                        "review.json",
+                    ],
+                ),
+            ):
+                with mock.patch.object(module.subprocess, "run") as run, mock.patch("sys.stderr"):
+                    self.assertEqual(module.main(argv), review_safety.SAFETY_EXIT_CODE)
+                run.assert_not_called()
+            unreadable = root / "unreadable"
+            unreadable.write_text(f"{token}\n", encoding="utf-8")
+            with mock.patch.object(Path, "read_text", side_effect=OSError("permission denied")):
+                for module, argv in (
+                    (
+                        publish_review,
+                        ["--authorization-file", str(unreadable), "--pr", PR, "--review-file", "review.json"],
+                    ),
+                    (
+                        request_review_approval,
+                        [
+                            "--authorization-file",
+                            str(unreadable),
+                            "--pr",
+                            PR,
+                            "--head-oid",
+                            HEAD,
+                            "--review-file",
+                            "review.json",
+                        ],
+                    ),
+                ):
+                    with self.subTest(path="unreadable", module=module.__name__), self.assertRaises(review_safety.SafetyError):
+                        module.parse_args(argv)
+
     def test_approval_authorization_has_no_expiry_and_activation_is_single_use(self) -> None:
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as state:
             environment = self.env(directory, PR_WATCH_REPOSITORY="acme/widgets")

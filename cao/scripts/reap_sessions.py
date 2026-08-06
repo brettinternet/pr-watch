@@ -236,6 +236,142 @@ def dispatch_record(session_name: str) -> dict[str, Any] | None:
                 return record
     return None
 
+def missing_review_delivery(
+    session_name: str, terminal: Mapping[str, Any]
+) -> tuple[dict[str, Any], Path] | None:
+    """Return a reviewer dispatch whose checkout did not produce REVIEW.json."""
+    if terminal.get("agent_profile") != "pr-watch-reviewer":
+        return None
+    record = dispatch_record(session_name)
+    if not isinstance(record, dict):
+        return None
+    pr_url = record.get("pr_url")
+    head_oid = record.get("head_oid")
+    policy_hash = record.get("policy_hash")
+    state_dir = record.get("state_dir")
+    if (
+        not isinstance(pr_url, str)
+        or not pr_url
+        or not isinstance(head_oid, str)
+        or not head_oid
+        or not isinstance(policy_hash, str)
+        or not policy_hash
+        or not isinstance(state_dir, str)
+        or not state_dir
+    ):
+        return None
+    if record.get("session_name") != session_name:
+        return None
+    try:
+        canonical_pr_url = canonicalize_pr_url(pr_url)
+    except SafetyError:
+        return None
+    review_file = git_mirror.checkouts_root() / work_directory_name(canonical_pr_url, head_oid) / "REVIEW.json"
+    if review_file.is_file():
+        return None
+    return record, review_file
+
+
+def append_delivery_failure(record: Mapping[str, Any], error_message: str) -> bool:
+    """Append one delivery-failed event, returning false when already recorded."""
+    state_dir = record.get("state_dir")
+    pr_url = record.get("pr_url")
+    head_oid = record.get("head_oid")
+    policy_hash = record.get("policy_hash")
+    session_name = record.get("session_name")
+    if (
+        not isinstance(state_dir, str)
+        or not state_dir
+        or not isinstance(pr_url, str)
+        or not pr_url
+        or not isinstance(head_oid, str)
+        or not head_oid
+        or not isinstance(policy_hash, str)
+        or not policy_hash
+        or not isinstance(session_name, str)
+        or not session_name
+        or not isinstance(error_message, str)
+        or not error_message
+    ):
+        return False
+    path = Path(state_dir).expanduser() / "events.jsonl"
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    event_record = {
+        "event": "delivery-failed",
+        "pr_url": pr_url,
+        "head_oid": head_oid,
+        "policy_hash": policy_hash,
+        "session_name": session_name,
+        "error": error_message,
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                if path.exists():
+                    for line in path.read_text(encoding="utf-8").splitlines():
+                        try:
+                            existing = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if (
+                            isinstance(existing, dict)
+                            and existing.get("event") == "delivery-failed"
+                            and existing.get("session_name") == session_name
+                        ):
+                            return False
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(event_record, separators=(",", ":")))
+                    stream.write("\n")
+                return True
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+    except (OSError, UnicodeError) as exc:
+        print(f"failed to record delivery failure for {session_name}: {exc}", file=sys.stderr)
+        return False
+
+
+def notify_delivery_failure(record: Mapping[str, Any]) -> bool | None:
+    """Notify configured targets that a reviewer session delivered no review."""
+    pr_url = record.get("pr_url")
+    head_oid = record.get("head_oid")
+    state_dir = record.get("state_dir")
+    if not all(isinstance(value, str) and value for value in (pr_url, head_oid, state_dir)):
+        return False
+    command = [
+        str(cao_root() / "scripts" / "notify.sh"),
+        "--event",
+        "delivery-failed",
+        "--pr",
+        pr_url,
+        "--head-oid",
+        head_oid,
+        "--state-dir",
+        state_dir,
+        "--require-method",
+    ]
+    methods = record.get("notification_methods")
+    if isinstance(methods, str) and methods:
+        command.extend(["--methods", methods])
+    hook = record.get("notification_hook")
+    if isinstance(hook, str) and hook:
+        command.extend(["--hook", hook])
+    dashboard_url = record.get("dashboard_url")
+    if isinstance(dashboard_url, str) and dashboard_url:
+        command.extend(["--dashboard-url", dashboard_url])
+    session_name = record.get("session_name")
+    if isinstance(session_name, str) and session_name:
+        command.extend(["--session-name", session_name])
+    try:
+        result = subprocess.run(command, check=False)
+    except OSError:
+        return False
+    if result.returncode == 3:
+        return None
+    return result.returncode == 0
+
+
 
 def live_checkout_names(observed: list[tuple[str, dict[str, Any]]]) -> set[str]:
     """Map live CAO sessions to their per-dispatch checkout basenames."""
@@ -456,12 +592,25 @@ def main(argv: list[str]) -> int:
             continue
 
         if status in REAPABLE:
+            delivery = None
+            if status == "completed" and not parsed.dry_run:
+                delivery = missing_review_delivery(session_name, terminal)
             print(f"reaping: {label}")
             if not parsed.dry_run:
                 if api_delete(f"/sessions/{parse.quote(session_name, safe='')}"):
                     reaped += 1
                     stalls.pop(terminal_id, None)
                     remove_failure(terminal_id)
+                    if delivery is not None:
+                        record, review_file = delivery
+                        error_message = (
+                            "Completed reviewer session did not produce the expected "
+                            f"checkout-level REVIEW.json at {review_file}"
+                        )
+                        if append_delivery_failure(record, error_message):
+                            notification = notify_delivery_failure(record)
+                            if notification is False:
+                                print(f"failed to notify delivery failure: {label}", file=sys.stderr)
                 else:
                     print(f"failed to shut down {label}", file=sys.stderr)
             else:

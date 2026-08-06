@@ -55,6 +55,47 @@ class NotifyTests(unittest.TestCase):
                 "permission-required|https://github.com/acme/widgets/pull/7|review-acme-widgets-7-head-seven|http://localhost:9889\n",
             )
 
+
+    def test_hook_receives_delivery_failure_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            capture = root / "hook.txt"
+            hook = root / "hook.sh"
+            hook.write_text(
+                "#!/usr/bin/env bash\nprintf '%s|%s|%s|%s|%s\n' \"$PR_WATCH_EVENT\" \"$PR_WATCH_PR_URL\" \"$PR_WATCH_HEAD_OID\" \"$PR_WATCH_SESSION_NAME\" \"$PR_WATCH_DASHBOARD_URL\" > \"$CAPTURE\"\n",
+                encoding="utf-8",
+            )
+            hook.chmod(0o755)
+            state_dir = root / "state"
+            environment = {**os.environ, "CAPTURE": str(capture)}
+            result = self.run_notify(
+                [
+                    "--event",
+                    "delivery-failed",
+                    "--pr",
+                    "https://github.com/acme/widgets/pull/7",
+                    "--head-oid",
+                    "head-seven",
+                    "--state-dir",
+                    str(state_dir),
+                    "--methods",
+                    "hook",
+                    "--hook",
+                    str(hook),
+                    "--dashboard-url",
+                    "http://localhost:9889",
+                    "--session-name",
+                    "review-acme-widgets-7-head-seven",
+                ],
+                environment,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                capture.read_text(encoding="utf-8"),
+                "delivery-failed|https://github.com/acme/widgets/pull/7|head-seven|review-acme-widgets-7-head-seven|http://localhost:9889\n",
+            )
+            self.assertFalse((state_dir / "events.jsonl").exists())
+
     def test_pushover_and_macos_methods_both_run(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

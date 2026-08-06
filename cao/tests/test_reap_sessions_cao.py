@@ -96,6 +96,77 @@ class ReapSessionsTests(unittest.TestCase):
         self.assertEqual(len(self.deleted), 2)
         self.assertIn("reaping", output)
 
+
+    def _write_dispatch(self, **overrides: object) -> dict[str, object]:
+        record: dict[str, object] = {
+            "session_name": "cao-session",
+            "pr_url": "https://github.com/acme/widgets/pull/7",
+            "head_oid": "head-seven",
+            "policy_hash": "policy-seven",
+            "state_dir": str(self.control),
+            "notification_methods": "hook,macos",
+            "notification_hook": "/tmp/hook.sh",
+            "dashboard_url": "http://localhost:9889",
+        }
+        record.update(overrides)
+        (self.control / "session-dispatches.jsonl").write_text(
+            json.dumps(record) + "\n", encoding="utf-8"
+        )
+        return record
+
+    def test_completed_reviewer_without_review_records_and_notifies_once(self) -> None:
+        record = self._write_dispatch()
+        pr_url = record["pr_url"]
+        head_oid = record["head_oid"]
+        assert isinstance(pr_url, str)
+        assert isinstance(head_oid, str)
+        with mock.patch.object(reap_sessions, "notify_delivery_failure", return_value=True) as notify:
+            code, _ = self.run_reaper([terminal("aaaaaaaa", "completed")])
+            self.run_reaper([terminal("aaaaaaaa", "completed")])
+        self.assertEqual(code, 0)
+        events = [
+            json.loads(line)
+            for line in (self.control / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(
+            events,
+            [
+                {
+                    "event": "delivery-failed",
+                    "pr_url": record["pr_url"],
+                    "head_oid": record["head_oid"],
+                    "policy_hash": record["policy_hash"],
+                    "session_name": record["session_name"],
+                    "error": "Completed reviewer session did not produce the expected checkout-level REVIEW.json at "
+                    f"{git_mirror.checkouts_root() / reap_sessions.work_directory_name(pr_url, head_oid) / 'REVIEW.json'}",
+                }
+            ],
+        )
+        notify.assert_called_once_with(record)
+
+    def test_completed_reviewer_with_review_is_not_delivery_failure(self) -> None:
+        record = self._write_dispatch()
+        pr_url = record["pr_url"]
+        head_oid = record["head_oid"]
+        assert isinstance(pr_url, str)
+        assert isinstance(head_oid, str)
+        review_file = self.checkout(
+            reap_sessions.work_directory_name(pr_url, head_oid)
+        ) / "REVIEW.json"
+        review_file.write_text("{}", encoding="utf-8")
+        with mock.patch.object(reap_sessions, "notify_delivery_failure") as notify:
+            code, _ = self.run_reaper([terminal("aaaaaaaa", "completed")])
+        self.assertEqual(code, 0)
+        self.assertFalse((self.control / "events.jsonl").exists())
+        notify.assert_not_called()
+
+    def test_completed_babysitter_is_not_delivery_failure(self) -> None:
+        self._write_dispatch()
+        with mock.patch.object(reap_sessions, "notify_delivery_failure") as notify:
+            code, _ = self.run_reaper([terminal("aaaaaaaa", "completed", "pr-watch-babysitter")])
+        self.assertEqual(code, 0)
+        self.assertFalse((self.control / "events.jsonl").exists())
+
     def test_live_pending_approval_session_is_preserved(self) -> None:
         (self.control / "review-authorizations.json").write_text(
             json.dumps(

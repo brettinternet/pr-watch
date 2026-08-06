@@ -57,7 +57,7 @@ if [[ -z $event || -z $pr_url ]]; then
   exit 2
 fi
 case $event in
-  dispatched|approval-requested|reviewed|babysit-ready|babysit-blocked|permission-required) ;;
+  dispatched|approval-requested|reviewed|babysit-ready|babysit-blocked|permission-required|delivery-failed) ;;
   *) printf 'Unsupported lifecycle event: %s\n' "$event" >&2; exit 2 ;;
 esac
 

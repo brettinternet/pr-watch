@@ -28,13 +28,33 @@ from review_safety import (
     safety_lock,
 )
 
-USAGE = "Usage: scripts/request-review-approval.sh --authorization TOKEN --pr URL --head-oid SHA [--direct-reviewer LOGIN] [--methods METHODS] [--hook PATH] --review-file PATH"
+USAGE = "Usage: scripts/request-review-approval.sh (--authorization TOKEN | --authorization-file PATH) --pr URL --head-oid SHA [--direct-reviewer LOGIN] [--methods METHODS] [--hook PATH] --review-file PATH"
+
+
+def _read_authorization_file(path: str) -> str:
+    authorization_path = Path(path)
+    try:
+        if not authorization_path.is_file():
+            raise SafetyError(f"Authorization file is not a regular file: {path}")
+        lines = authorization_path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise SafetyError(f"Authorization file is not readable: {path}") from exc
+    if len(lines) != 1:
+        raise SafetyError(f"Authorization file must contain exactly one non-empty token: {path}")
+    token = lines[0].strip()
+    if not token or any(character.isspace() for character in token):
+        raise SafetyError(f"Authorization file must contain exactly one non-empty token: {path}")
+    return token
 
 
 def parse_args(argv: list[str]) -> tuple[str, str, str, str, str, str, str]:
     token = pr_url = head_oid = direct_reviewer = methods = hook = review_file = ""
+    authorization_file = ""
+    authorization_supplied = False
+    authorization_file_supplied = False
     names = {
         "--authorization": "token",
+        "--authorization-file": "authorization_file",
         "--pr": "pr_url",
         "--head-oid": "head_oid",
         "--direct-reviewer": "direct_reviewer",
@@ -53,6 +73,10 @@ def parse_args(argv: list[str]) -> tuple[str, str, str, str, str, str, str]:
             raise SafetyError(f"Missing value for {option}")
         if key == "token":
             token = value
+            authorization_supplied = True
+        elif key == "authorization_file":
+            authorization_file = value
+            authorization_file_supplied = True
         elif key == "pr_url":
             pr_url = value
         elif key == "head_oid":
@@ -66,6 +90,10 @@ def parse_args(argv: list[str]) -> tuple[str, str, str, str, str, str, str]:
         else:
             review_file = value
         index += 2
+    if authorization_supplied and authorization_file_supplied:
+        raise SafetyError("Use only one of --authorization or --authorization-file")
+    if authorization_file_supplied:
+        token = _read_authorization_file(authorization_file)
     return token, pr_url, head_oid, direct_reviewer, methods, hook, review_file
 
 
@@ -247,7 +275,7 @@ def main(argv: list[str]) -> int:
     try:
         token, pr_url, head_oid, direct_reviewer, methods, hook, review_file = parse_args(argv)
         if not token or not pr_url or not review_file:
-            raise SafetyError("Authorization, PR, and review file are required")
+            raise SafetyError("Authorization (--authorization or --authorization-file), PR, and review file are required")
         try:
             review = json.loads(Path(review_file).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
