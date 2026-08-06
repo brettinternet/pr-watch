@@ -13,6 +13,8 @@ CAO_PACKAGE = "cli-agent-orchestrator"
 CAO_VERSION = "2.4.1"
 HERDR_MODULE = "cli_agent_orchestrator.backends.herdr_backend"
 TERMINAL_SERVICE_MODULE = "cli_agent_orchestrator.services.terminal_service"
+OPENCODE_PROVIDER_MODULE = "cli_agent_orchestrator.providers.opencode_cli"
+OPENCODE_MODULE = OPENCODE_PROVIDER_MODULE
 
 # Keep these matches deliberately narrow. The patch fails closed when CAO
 # changes an implementation detail instead of silently editing a similar
@@ -99,6 +101,54 @@ PATCHED_TERMINAL_SEND_INPUT = (
 # only need to inspect the terminal-service hunk.
 EXPECTED_TERMINAL_FORCE = EXPECTED_TERMINAL_SEND_INPUT
 PATCHED_TERMINAL_FORCE = PATCHED_TERMINAL_SEND_INPUT
+
+# The pinned OpenCode provider must retain its canonical imports and idle guard;
+# v6 adds asyncio and waits for the actual foreground process before marking
+# initialization complete.
+EXPECTED_OPENCODE_IMPORT = (
+    "import logging\n"
+    "import re\n"
+    "import shlex\n"
+)
+PATCHED_OPENCODE_IMPORT = (
+    "import asyncio\n"
+    "import logging\n"
+    "import re\n"
+    "import shlex\n"
+)
+EXPECTED_OPENCODE_INITIALIZE = (
+    "        if not await wait_until_status(\n"
+    "            self.terminal_id,\n"
+    "            {TerminalStatus.IDLE, TerminalStatus.COMPLETED},\n"
+    "            timeout=120.0,\n"
+    "        ):\n"
+    '            raise TimeoutError("OpenCode CLI initialization timed out after 120 seconds")\n'
+    "\n"
+    "        self._initialized = True\n"
+)
+PATCHED_OPENCODE_INITIALIZE = (
+    "        if not await wait_until_status(\n"
+    "            self.terminal_id,\n"
+    "            {TerminalStatus.IDLE, TerminalStatus.COMPLETED},\n"
+    "            timeout=120.0,\n"
+    "        ):\n"
+    '            raise TimeoutError("OpenCode CLI initialization timed out after 120 seconds")\n'
+    "\n"
+    "        loop = asyncio.get_running_loop()\n"
+    "        deadline = loop.time() + 15.0\n"
+    "        while loop.time() < deadline:\n"
+    "            if get_backend().get_pane_current_command(\n"
+    "                self.session_name, self.window_name\n"
+    '            ) == "opencode":\n'
+    "                break\n"
+    "            await asyncio.sleep(0.1)\n"
+    "        else:\n"
+    "            raise TimeoutError(\n"
+    '                "OpenCode foreground process did not become ready within 15 seconds"\n'
+    "            )\n"
+    "\n"
+    "        self._initialized = True\n"
+)
 
 
 class PatchError(RuntimeError):
@@ -246,6 +296,59 @@ def _prepare_terminal_source(source: str, path: Path) -> tuple[str, str]:
         raise PatchError(f"failed to form v5 CAO terminal service source in {path}")
     return state, patched_source
 
+def _opencode_source_state(source: str) -> str | None:
+    expected_import_count = source.count(EXPECTED_OPENCODE_IMPORT)
+    patched_import_count = source.count(PATCHED_OPENCODE_IMPORT)
+    asyncio_import_count = source.count("import asyncio\n")
+    expected_initialize_count = source.count(EXPECTED_OPENCODE_INITIALIZE)
+    patched_initialize_count = source.count(PATCHED_OPENCODE_INITIALIZE)
+    if (
+        expected_import_count == 1
+        and patched_import_count == 0
+        and asyncio_import_count == 0
+        and expected_initialize_count == 1
+        and patched_initialize_count == 0
+    ):
+        return "canonical"
+    if (
+        expected_import_count == 1
+        and patched_import_count == 1
+        and asyncio_import_count == 1
+        and expected_initialize_count == 0
+        and patched_initialize_count == 1
+    ):
+        return "v6"
+    return None
+
+
+def _prepare_opencode_source(source: str, path: Path) -> tuple[str, str]:
+    state = _opencode_source_state(source)
+    if state is None:
+        raise PatchError(
+            f"unsupported or mixed CAO OpenCode provider source in {path}: "
+            "expected canonical or v6"
+        )
+    if state == "v6":
+        return state, source
+    patched_source = source.replace(EXPECTED_OPENCODE_IMPORT, PATCHED_OPENCODE_IMPORT, 1)
+    patched_source = patched_source.replace(
+        EXPECTED_OPENCODE_INITIALIZE, PATCHED_OPENCODE_INITIALIZE, 1
+    )
+    if _opencode_source_state(patched_source) != "v6":
+        raise PatchError(f"failed to form v6 CAO OpenCode provider source in {path}")
+    return state, patched_source
+
+
+def patch_opencode_provider(target: Path | str) -> bool:
+    """Upgrade one OpenCode provider source to v6 and return whether changed."""
+    path = Path(target)
+    source = _read_source(path, "CAO OpenCode provider")
+    state, patched_source = _prepare_opencode_source(source, path)
+    if state == "v6":
+        return False
+    _write_source(path, patched_source, "CAO OpenCode provider")
+    return True
+
 
 def patch_herdr_backend(target: Path | str) -> bool:
     """Upgrade one Herdr source to v5 and return whether it changed.
@@ -275,53 +378,66 @@ def patch_terminal_service(target: Path | str) -> bool:
 
 
 def patch_cao_sources(
-    herdr_target: Path | str, terminal_service_target: Path | str
-) -> tuple[bool, bool]:
-    """Patch the pinned Herdr/service pair after validating both sources.
+    herdr_target: Path | str,
+    terminal_service_target: Path | str,
+    opencode_target: Path | str,
+) -> tuple[bool, bool, bool]:
+    """Patch the pinned Herdr/service/provider triple after preflight.
 
-    All source classification and final-shape validation happens before either
-    file is opened for writing. Partial historical backend revisions are valid
-    only with an untouched terminal service; a final v5 backend is valid only
-    with its final v5 terminal-service partner.
+    All three source classifications and final-shape validation happen before
+    any file is opened for writing. Historical Herdr revisions may be upgraded
+    only with a canonical terminal service and OpenCode provider; a final v5
+    pair may be upgraded only with its canonical provider. The only already
+    patched state is the complete v6 triple.
     """
     herdr_path = Path(herdr_target)
     terminal_path = Path(terminal_service_target)
+    opencode_path = Path(opencode_target)
     herdr_source = _read_source(herdr_path, "CAO Herdr backend")
     terminal_source = _read_source(terminal_path, "CAO terminal service")
+    opencode_source = _read_source(opencode_path, "CAO OpenCode provider")
 
     herdr_state, patched_herdr = _prepare_herdr_source(herdr_source, herdr_path)
     terminal_state, patched_terminal = _prepare_terminal_source(terminal_source, terminal_path)
+    opencode_state, patched_opencode = _prepare_opencode_source(opencode_source, opencode_path)
 
-    pair_is_canonical = terminal_state == "canonical" and herdr_state in {
-        "canonical",
-        "v1",
-        "v2",
-        "v3",
-    }
+    pair_is_canonical = (
+        terminal_state == "canonical"
+        and herdr_state in {"canonical", "v1", "v2", "v3"}
+    )
     pair_is_v5 = herdr_state == "v5" and terminal_state == "v5"
-    if not (pair_is_canonical or pair_is_v5):
+    triple_is_canonical = pair_is_canonical and opencode_state == "canonical"
+    triple_is_v5_upgrade = pair_is_v5 and opencode_state == "canonical"
+    triple_is_v6 = pair_is_v5 and opencode_state == "v6"
+    if not (triple_is_canonical or triple_is_v5_upgrade or triple_is_v6):
         raise PatchError(
-            f"unsupported or mixed CAO Herdr/service pair: "
-            f"backend={herdr_state!r}, terminal_service={terminal_state!r}"
+            "unsupported or mixed CAO Herdr/service/OpenCode triple: "
+            f"backend={herdr_state!r}, terminal_service={terminal_state!r}, "
+            f"opencode={opencode_state!r}"
         )
 
     herdr_changed = patched_herdr != herdr_source
     terminal_changed = patched_terminal != terminal_source
+    opencode_changed = patched_opencode != opencode_source
     if herdr_changed:
         _write_source(herdr_path, patched_herdr, "CAO Herdr backend")
     if terminal_changed:
         _write_source(terminal_path, patched_terminal, "CAO terminal service")
-    return herdr_changed, terminal_changed
+    if opencode_changed:
+        _write_source(opencode_path, patched_opencode, "CAO OpenCode provider")
+    return herdr_changed, terminal_changed, opencode_changed
 
 
 def patch_runtime(
-    herdr_target: Path | str, terminal_service_target: Path | str
+    herdr_target: Path | str,
+    terminal_service_target: Path | str,
+    opencode_target: Path | str,
 ) -> bool:
-    """Patch the paired CAO runtime and return whether either file changed."""
-    changed_herdr, changed_terminal = patch_cao_sources(
-        herdr_target, terminal_service_target
+    """Patch the pinned CAO runtime and return whether any file changed."""
+    changed_herdr, changed_terminal, changed_opencode = patch_cao_sources(
+        herdr_target, terminal_service_target, opencode_target
     )
-    return changed_herdr or changed_terminal
+    return changed_herdr or changed_terminal or changed_opencode
 
 
 def installed_herdr_backend() -> Path:
@@ -355,6 +471,23 @@ def installed_terminal_service() -> Path:
         )
     return target
 
+def installed_opencode_provider() -> Path:
+    """Locate the OpenCode provider belonging to this Python installation."""
+    try:
+        spec = importlib.util.find_spec(OPENCODE_PROVIDER_MODULE)
+    except (ImportError, AttributeError, ValueError) as exc:
+        raise PatchError(
+            f"cannot locate installed CAO module {OPENCODE_PROVIDER_MODULE}: {exc}"
+        ) from exc
+    if spec is None or spec.origin in (None, "built-in"):
+        raise PatchError(f"cannot locate installed CAO module {OPENCODE_PROVIDER_MODULE}")
+    target = Path(spec.origin)
+    if target.name != "opencode_cli.py":
+        raise PatchError(
+            f"CAO module {OPENCODE_PROVIDER_MODULE} resolved to unexpected path {target}"
+        )
+    return target
+
 
 def _require_pinned_cao() -> None:
     try:
@@ -366,14 +499,15 @@ def _require_pinned_cao() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Patch the Herdr backend and terminal service used by this interpreter."""
+    """Patch the Herdr, terminal-service, and OpenCode sources in this interpreter."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args(argv)
     try:
         _require_pinned_cao()
         herdr_target = installed_herdr_backend()
         terminal_service_target = installed_terminal_service()
-        changed = patch_runtime(herdr_target, terminal_service_target)
+        opencode_target = installed_opencode_provider()
+        changed = patch_runtime(herdr_target, terminal_service_target, opencode_target)
     except PatchError as exc:
         print(f"patch_cao_opencode_herdr: {exc}", file=sys.stderr)
         return 1
@@ -381,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
     state = "patched" if changed else "already patched"
     print(
         f"CAO Herdr/OpenCode terminal delivery {state}: "
-        f"{herdr_target}, {terminal_service_target}"
+        f"{herdr_target}, {terminal_service_target}, {opencode_target}"
     )
     return 0
 
