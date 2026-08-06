@@ -14,9 +14,9 @@ CAO_VERSION = "2.4.1"
 HERDR_MODULE = "cli_agent_orchestrator.backends.herdr_backend"
 
 # Keep these matches deliberately narrow.  The patch must fail closed when CAO
-# changes either implementation detail, rather than silently editing a similar
-# implementation.  V2 keeps the v1 send_keys guard and teaches the resolver to
-# select OpenCode from any foreground process entry.
+# changes any implementation detail, rather than silently editing a similar
+# implementation.  V3 adds an atomic Herdr pane-run path for OpenCode while
+# preserving the v2 sidecar-aware resolver and every other provider path.
 EXPECTED_CONDITION = (
     "        if force_bracketed_paste and not self._pane_is_bracketed_paste_incompatible(\n"
     "            session_name, window_name\n"
@@ -41,6 +41,22 @@ PATCHED_RESOLVER = (
     '                return "opencode"\n'
     '            return cast(Optional[str], processes[0].get("name"))\n'
 )
+OPENCODE_BRANCH = (
+    '        if self.get_pane_current_command(session_name, window_name) == "opencode":\n'
+    '            self._run_herdr(["pane", "run", pane_id, keys])\n'
+    "            return\n"
+)
+EXPECTED_SEND_KEYS_ANCHOR = (
+    "        pane_id = self._resolve_pane_id_from_window(session_name, window_name)\n"
+    "\n"
+    "        # Wrap in bracketed paste sequences when requested -- UNLESS the pane's\n"
+)
+PATCHED_SEND_KEYS_ANCHOR = (
+    "        pane_id = self._resolve_pane_id_from_window(session_name, window_name)\n"
+    + OPENCODE_BRANCH
+    + "\n"
+    "        # Wrap in bracketed paste sequences when requested -- UNLESS the pane's\n"
+)
 
 
 class PatchError(RuntimeError):
@@ -50,9 +66,9 @@ class PatchError(RuntimeError):
 def patch_herdr_backend(target: Path | str) -> bool:
     """Patch *target* and return whether its source changed.
 
-    The operation recognizes canonical CAO 2.4.1 source, the v1 patch, and the
-    final v2 source.  Every other source shape is rejected without writing the
-    file.
+    The operation recognizes canonical CAO 2.4.1 source, the v1 and v2
+    intermediate patches, and the final v3 source.  Every other source shape
+    is rejected without writing the file.
     """
     path = Path(target)
     try:
@@ -65,37 +81,61 @@ def patch_herdr_backend(target: Path | str) -> bool:
     patched_condition_count = source.count(PATCHED_CONDITION)
     expected_resolver_count = source.count(EXPECTED_RESOLVER)
     patched_resolver_count = source.count(PATCHED_RESOLVER)
+    expected_send_keys_anchor_count = source.count(EXPECTED_SEND_KEYS_ANCHOR)
+    patched_send_keys_anchor_count = source.count(PATCHED_SEND_KEYS_ANCHOR)
+    opencode_branch_count = source.count(OPENCODE_BRANCH)
 
     is_canonical = (
         expected_condition_count == 1
         and patched_condition_count == 0
         and expected_resolver_count == 1
         and patched_resolver_count == 0
+        and expected_send_keys_anchor_count == 1
+        and patched_send_keys_anchor_count == 0
+        and opencode_branch_count == 0
     )
     is_v1 = (
         expected_condition_count == 0
         and patched_condition_count == 1
         and expected_resolver_count == 1
         and patched_resolver_count == 0
+        and expected_send_keys_anchor_count == 1
+        and patched_send_keys_anchor_count == 0
+        and opencode_branch_count == 0
     )
     is_v2 = (
         expected_condition_count == 0
         and patched_condition_count == 1
         and expected_resolver_count == 0
         and patched_resolver_count == 1
+        and expected_send_keys_anchor_count == 1
+        and patched_send_keys_anchor_count == 0
+        and opencode_branch_count == 0
+    )
+    is_v3 = (
+        expected_condition_count == 0
+        and patched_condition_count == 1
+        and expected_resolver_count == 0
+        and patched_resolver_count == 1
+        and expected_send_keys_anchor_count == 0
+        and patched_send_keys_anchor_count == 1
+        and opencode_branch_count == 1
     )
 
-    if is_v2:
+    if is_v3:
         return False
-    if not (is_canonical or is_v1):
+    if not (is_canonical or is_v1 or is_v2):
         raise PatchError(
-            f"unsupported or mixed CAO Herdr source in {path}: expected canonical, v1, or v2"
+            f"unsupported or mixed CAO Herdr source in {path}: expected canonical, v1, v2, or v3"
         )
 
     patched_source = source
     if is_canonical:
         patched_source = patched_source.replace(EXPECTED_CONDITION, PATCHED_CONDITION, 1)
     patched_source = patched_source.replace(EXPECTED_RESOLVER, PATCHED_RESOLVER, 1)
+    patched_source = patched_source.replace(
+        EXPECTED_SEND_KEYS_ANCHOR, PATCHED_SEND_KEYS_ANCHOR, 1
+    )
     try:
         with path.open("w", encoding="utf-8", newline="") as target_file:
             target_file.write(patched_source)
