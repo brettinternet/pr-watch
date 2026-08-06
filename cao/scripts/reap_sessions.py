@@ -104,11 +104,14 @@ def api_delete(path: str) -> bool:
 
 
 def live_tmux_sessions() -> set[str]:
-    """Return tmux session names, or an empty set when tmux is unavailable.
+    """Return tmux session names only when CAO uses the tmux backend.
 
-    An empty set is indistinguishable from "tmux is not running", so orphan
-    detection is skipped rather than reaping every session on a tmux failure.
+    Herdr does not create tmux sessions. Returning an empty set follows the
+    existing fail-safe behavior for an unavailable tmux server and prevents a
+    Herdr-backed reviewer from being misclassified as orphaned.
     """
+    if os.environ.get("PR_WATCH_TERMINAL_BACKEND", "herdr") != "tmux":
+        return set()
     try:
         result = subprocess.run(
             ["tmux", "list-sessions", "-F", "#{session_name}"],

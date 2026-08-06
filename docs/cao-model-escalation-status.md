@@ -34,12 +34,21 @@ Upstream report: [awslabs/cli-agent-orchestrator#562](https://github.com/awslabs
 
 Smoke sessions were deleted without publishing anything. `task cao:sessions:reap -- --dry-run` then reported no PR Watch terminals.
 
+## Verified Claude Code fallback
+
+The same end-to-end handoff succeeds with a Claude Code reviewer. A live approval-mode dispatch used `--provider claude` and `--escalation-model opus`. Its task message carried `Escalation model: opus`; the reviewer called `handoff` with the read-only consultant; and CAO logged `POST /terminals/run-step HTTP/1.1" 200 OK`.
+
+The reviewer relayed the consultant's path-and-line evidence and verdict back to the follow-up command. The worker was automatically torn down after the successful handoff, as requested by CAO's `teardown=True` behavior. No review was published.
+
+The reaper's inclusion filter was verified while a Claude consultant terminal was present: it examined only the reviewer and did not report the consultant. That run exposed a separate Herdr bug: because the configured backend creates no tmux session, the reaper saw an unrelated tmux session and misclassified the reviewer as orphaned. `live_tmux_sessions()` now returns an empty set under Herdr, preserving the existing fail-safe behavior that skips orphan detection when tmux liveness is unavailable. `test_herdr_backend_skips_tmux_orphan_detection` covers the safeguard.
+
+The first Claude dispatch exceeded CAO's default 30-second client request timeout while the provider initialized, even though CAO later created the session. Use `CAO_MCP_REQUEST_TIMEOUT=120` for this live Claude smoke test until CAO makes asynchronous launch creation return promptly.
+
 ## Resume checklist
 
 1. Upgrade CAO or apply an upstream fix for OpenCode `handoff` prompt delivery. Re-run a minimal OpenCode handoff before testing PR Watch.
-2. Run `task cao:init` to materialize the three current profiles.
-3. Run `task cao:review:dispatch -- --pr <PR_URL> --post-mode approval --escalation-model <MODEL>`. Use an authorized, disposable review request. Approval mode prevents publication.
-4. Wait until the reviewer is ready, then request one narrowly scoped consultant handoff with exact checkout paths and line references.
-5. Confirm server logs show `POST /terminals/run-step` returning 200, the worker uses `pr-watch-consultant`, and its answer is relayed to the reviewer.
-6. While the worker is alive, run `task cao:sessions:reap -- --dry-run`. The consultant must not appear because `reap_sessions.PROFILES` deliberately excludes it.
-7. Close the approval-gated smoke session with `task cao:review:decline -- --pr <PR_URL>`. If no draft was created, delete only that CAO session through the local CAO API.
+2. For a Claude Code smoke test, install the profiles with `./scripts/install_profiles.py claude` and use `--provider claude --escalation-model opus`.
+3. Run a fresh approval-mode dispatch with `CAO_MCP_REQUEST_TIMEOUT=120` when Claude Code startup may exceed CAO's default client timeout.
+4. Confirm server logs show `POST /terminals/run-step` returning 200, the worker uses `pr-watch-consultant`, and its answer is relayed to the reviewer.
+5. `task cao:sessions:reap -- --dry-run` now skips tmux orphan detection under the default Herdr backend. Keep `pr-watch-consultant` out of `reap_sessions.PROFILES`.
+6. Close the approval-gated smoke session with `task cao:review:decline -- --pr <PR_URL>`. If no draft was created, delete only that CAO session through the local CAO API.

@@ -353,6 +353,14 @@ class ReapSessionsTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.deleted, [])
 
+    def test_herdr_backend_skips_tmux_orphan_detection(self) -> None:
+        with mock.patch.dict(os.environ, {"PR_WATCH_TERMINAL_BACKEND": "herdr"}, clear=True), mock.patch.object(
+            reap_sessions.subprocess, "run"
+        ) as run:
+            self.assertEqual(reap_sessions.live_tmux_sessions(), set())
+
+        run.assert_not_called()
+
     def test_dry_run_reaps_nothing(self) -> None:
         code, output = self.run_reaper(
             [terminal("aaaaaaaa", "completed")], argv=["--dry-run"]
