@@ -112,9 +112,9 @@ PATCHED_TERMINAL_SEND_INPUT = (
 EXPECTED_TERMINAL_FORCE = EXPECTED_TERMINAL_SEND_INPUT
 PATCHED_TERMINAL_FORCE = PATCHED_TERMINAL_SEND_INPUT
 
-# The pinned OpenCode provider must retain its canonical imports and idle guard;
-# v6 adds asyncio and waits for the actual foreground process before marking
-# initialization complete.
+# The pinned OpenCode provider must retain its canonical imports and idle guard.
+# v7 waited for the OpenCode process; v8 additionally waits for the rendered
+# input prompt, which is the first state where Herdr can reliably submit text.
 EXPECTED_OPENCODE_IMPORT = (
     "import logging\n"
     "import re\n"
@@ -136,7 +136,7 @@ EXPECTED_OPENCODE_INITIALIZE = (
     "\n"
     "        self._initialized = True\n"
 )
-PATCHED_OPENCODE_INITIALIZE = (
+PATCHED_OPENCODE_INITIALIZE_V7 = (
     "        if not await wait_until_status(\n"
     "            self.terminal_id,\n"
     "            {TerminalStatus.IDLE, TerminalStatus.COMPLETED},\n"
@@ -159,6 +159,37 @@ PATCHED_OPENCODE_INITIALIZE = (
     "\n"
     "        self._initialized = True\n"
 )
+PATCHED_OPENCODE_INITIALIZE_V8 = (
+    "        if not await wait_until_status(\n"
+    "            self.terminal_id,\n"
+    "            {TerminalStatus.IDLE, TerminalStatus.COMPLETED},\n"
+    "            timeout=120.0,\n"
+    "        ):\n"
+    '            raise TimeoutError("OpenCode CLI initialization timed out after 120 seconds")\n'
+    "\n"
+    "        loop = asyncio.get_running_loop()\n"
+    "        deadline = loop.time() + 15.0\n"
+    "        while loop.time() < deadline:\n"
+    "            backend = get_backend()\n"
+    "            if (\n"
+    "                backend.get_pane_current_command(\n"
+    "                    self.session_name, self.window_name\n"
+    '                ) == "opencode"\n'
+    '                and "Ask anything..." in backend.get_history(\n'
+    "                    self.session_name, self.window_name, tail_lines=40, strip_escapes=True\n"
+    "                )\n"
+    "            ):\n"
+    "                break\n"
+    "            await asyncio.sleep(0.1)\n"
+    "        else:\n"
+    "            raise TimeoutError(\n"
+    '                "OpenCode input did not become ready within 15 seconds"\n'
+    "            )\n"
+    "\n"
+    "        self._initialized = True\n"
+)
+# v7 is the previously deployed process-only readiness state.
+PATCHED_OPENCODE_INITIALIZE = PATCHED_OPENCODE_INITIALIZE_V7
 
 
 class PatchError(RuntimeError):
@@ -345,13 +376,15 @@ def _opencode_source_state(source: str) -> str | None:
     patched_import_count = source.count(PATCHED_OPENCODE_IMPORT)
     asyncio_import_count = source.count("import asyncio\n")
     expected_initialize_count = source.count(EXPECTED_OPENCODE_INITIALIZE)
-    patched_initialize_count = source.count(PATCHED_OPENCODE_INITIALIZE)
+    patched_initialize_v7_count = source.count(PATCHED_OPENCODE_INITIALIZE_V7)
+    patched_initialize_v8_count = source.count(PATCHED_OPENCODE_INITIALIZE_V8)
     if (
         expected_import_count == 1
         and patched_import_count == 0
         and asyncio_import_count == 0
         and expected_initialize_count == 1
-        and patched_initialize_count == 0
+        and patched_initialize_v7_count == 0
+        and patched_initialize_v8_count == 0
     ):
         return "canonical"
     if (
@@ -359,9 +392,19 @@ def _opencode_source_state(source: str) -> str | None:
         and patched_import_count == 1
         and asyncio_import_count == 1
         and expected_initialize_count == 0
-        and patched_initialize_count == 1
+        and patched_initialize_v7_count == 1
+        and patched_initialize_v8_count == 0
     ):
-        return "v6"
+        return "v7"
+    if (
+        expected_import_count == 1
+        and patched_import_count == 1
+        and asyncio_import_count == 1
+        and expected_initialize_count == 0
+        and patched_initialize_v7_count == 0
+        and patched_initialize_v8_count == 1
+    ):
+        return "v8"
     return None
 
 
@@ -370,25 +413,32 @@ def _prepare_opencode_source(source: str, path: Path) -> tuple[str, str]:
     if state is None:
         raise PatchError(
             f"unsupported or mixed CAO OpenCode provider source in {path}: "
-            "expected canonical or v6"
+            "expected canonical, v7, or v8"
         )
-    if state == "v6":
+    if state == "v8":
         return state, source
-    patched_source = source.replace(EXPECTED_OPENCODE_IMPORT, PATCHED_OPENCODE_IMPORT, 1)
+    patched_source = source
+    if state == "canonical":
+        patched_source = patched_source.replace(
+            EXPECTED_OPENCODE_IMPORT, PATCHED_OPENCODE_IMPORT, 1
+        )
+        patched_source = patched_source.replace(
+            EXPECTED_OPENCODE_INITIALIZE, PATCHED_OPENCODE_INITIALIZE_V7, 1
+        )
     patched_source = patched_source.replace(
-        EXPECTED_OPENCODE_INITIALIZE, PATCHED_OPENCODE_INITIALIZE, 1
+        PATCHED_OPENCODE_INITIALIZE_V7, PATCHED_OPENCODE_INITIALIZE_V8, 1
     )
-    if _opencode_source_state(patched_source) != "v6":
-        raise PatchError(f"failed to form v6 CAO OpenCode provider source in {path}")
+    if _opencode_source_state(patched_source) != "v8":
+        raise PatchError(f"failed to form v8 CAO OpenCode provider source in {path}")
     return state, patched_source
 
 
 def patch_opencode_provider(target: Path | str) -> bool:
-    """Upgrade one OpenCode provider source to v6 and return whether changed."""
+    """Upgrade one OpenCode provider source to v8 and return whether changed."""
     path = Path(target)
     source = _read_source(path, "CAO OpenCode provider")
     state, patched_source = _prepare_opencode_source(source, path)
-    if state == "v6":
+    if state == "v8":
         return False
     _write_source(path, patched_source, "CAO OpenCode provider")
     return True
@@ -431,8 +481,8 @@ def patch_cao_sources(
     All three source classifications and final-shape validation happen before
     any file is opened for writing. Historical Herdr revisions may be upgraded
     only with a canonical terminal service and OpenCode provider. A v5 or v7
-    Herdr paired with terminal-service v5 may be upgraded with either provider
-    revision. The only already patched state is the complete v7/v5/v6 triple.
+    Herdr paired with terminal-service v5 may be upgraded with any recognized
+    OpenCode provider revision. The only already patched state is v7/v5/v8.
     """
     herdr_path = Path(herdr_target)
     terminal_path = Path(terminal_service_target)
@@ -451,9 +501,9 @@ def patch_cao_sources(
     )
     pair_is_v5 = terminal_state == "v5" and herdr_state in {"v5", "v7"}
     triple_is_canonical = pair_is_canonical and opencode_state == "canonical"
-    triple_is_v5_upgrade = pair_is_v5 and opencode_state in {"canonical", "v6"}
-    triple_is_v6 = herdr_state == "v7" and terminal_state == "v5" and opencode_state == "v6"
-    if not (triple_is_canonical or triple_is_v5_upgrade or triple_is_v6):
+    triple_is_v5_upgrade = pair_is_v5 and opencode_state in {"canonical", "v7", "v8"}
+    triple_is_v8 = herdr_state == "v7" and terminal_state == "v5" and opencode_state == "v8"
+    if not (triple_is_canonical or triple_is_v5_upgrade or triple_is_v8):
         raise PatchError(
             "unsupported or mixed CAO Herdr/service/OpenCode triple: "
             f"backend={herdr_state!r}, terminal_service={terminal_state!r}, "

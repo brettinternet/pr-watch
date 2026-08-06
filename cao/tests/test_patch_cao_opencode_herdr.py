@@ -125,7 +125,9 @@ class TerminalStatus:
 class Backend:
     def __init__(self):
         self.foreground_processes = []
+        self.history = []
         self.process_queries = 0
+        self.history_queries = 0
         self.calls = []
 
     def get_pane_current_command(self, session_name, window_name):
@@ -134,9 +136,14 @@ class Backend:
             return self.foreground_processes.pop(0)
         return None
 
+    def get_history(self, session_name, window_name, tail_lines, strip_escapes):
+        self.history_queries += 1
+        if self.history:
+            return self.history.pop(0)
+        return "Ask anything..."
+
     def send_keys(self, *args):
         self.calls.append(args)
-
 
 backend = Backend()
 
@@ -230,14 +237,19 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
             patcher.EXPECTED_TERMINAL_SEND_INPUT, patcher.PATCHED_TERMINAL_SEND_INPUT
         )
 
-    def _v6_source(self) -> str:
+    def _opencode_v7_source(self) -> str:
         source = ORIGINAL_OPENCODE_SOURCE.replace(
             patcher.EXPECTED_OPENCODE_IMPORT, patcher.PATCHED_OPENCODE_IMPORT
         )
         return source.replace(
-            patcher.EXPECTED_OPENCODE_INITIALIZE, patcher.PATCHED_OPENCODE_INITIALIZE
+            patcher.EXPECTED_OPENCODE_INITIALIZE, patcher.PATCHED_OPENCODE_INITIALIZE_V7
         )
 
+    def _opencode_v8_source(self) -> str:
+        return self._opencode_v7_source().replace(
+            patcher.PATCHED_OPENCODE_INITIALIZE_V7,
+            patcher.PATCHED_OPENCODE_INITIALIZE_V8,
+        )
     def _backend_type(self, target: Path) -> Callable[[list[dict[str, str]]], Any]:
         namespace: dict[str, object] = {}
         exec(compile(target.read_text(encoding="utf-8"), str(target), "exec"), namespace)
@@ -253,7 +265,7 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
         exec(compile(target.read_text(encoding="utf-8"), str(target), "exec"), namespace)
         return namespace
 
-    def test_canonical_triple_patches_to_v7_v6(self) -> None:
+    def test_canonical_triple_patches_to_v7_v8(self) -> None:
         temporary, herdr_target, terminal_target, opencode_target = self._target()
         self.addCleanup(temporary.cleanup)
 
@@ -265,9 +277,9 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
         self.assertEqual(
             terminal_target.read_text(encoding="utf-8"), self._terminal_v5_source()
         )
-        self.assertEqual(opencode_target.read_text(encoding="utf-8"), self._v6_source())
+        self.assertEqual(opencode_target.read_text(encoding="utf-8"), self._opencode_v8_source())
 
-    def test_v5_pair_with_canonical_provider_patches_to_v7_v6(self) -> None:
+    def test_v5_pair_with_canonical_provider_patches_to_v7_v8(self) -> None:
         temporary, herdr_target, terminal_target, opencode_target = self._target(
             self._v5_source(), self._terminal_v5_source()
         )
@@ -281,23 +293,23 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
         self.assertEqual(
             terminal_target.read_text(encoding="utf-8"), self._terminal_v5_source()
         )
-        self.assertEqual(opencode_target.read_text(encoding="utf-8"), self._v6_source())
+        self.assertEqual(opencode_target.read_text(encoding="utf-8"), self._opencode_v8_source())
 
-    def test_v5_herdr_with_v6_pair_upgrades_to_v7(self) -> None:
+    def test_v7_triple_upgrades_to_v8(self) -> None:
         temporary, herdr_target, terminal_target, opencode_target = self._target(
-            self._v5_source(), self._terminal_v5_source(), self._v6_source()
+            self._v7_source(), self._terminal_v5_source(), self._opencode_v7_source()
         )
         self.addCleanup(temporary.cleanup)
 
         self.assertEqual(
             patcher.patch_cao_sources(herdr_target, terminal_target, opencode_target),
-            (True, False, False),
+            (False, False, True),
         )
         self.assertEqual(herdr_target.read_text(encoding="utf-8"), self._v7_source())
         self.assertEqual(
             terminal_target.read_text(encoding="utf-8"), self._terminal_v5_source()
         )
-        self.assertEqual(opencode_target.read_text(encoding="utf-8"), self._v6_source())
+        self.assertEqual(opencode_target.read_text(encoding="utf-8"), self._opencode_v8_source())
 
     def test_historical_backend_forms_patch_with_canonical_pair(self) -> None:
         for source_factory in (self._v1_source, self._v2_source, self._v3_source):
@@ -316,12 +328,12 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
                     terminal_target.read_text(encoding="utf-8"), self._terminal_v5_source()
                 )
                 self.assertEqual(
-                    opencode_target.read_text(encoding="utf-8"), self._v6_source()
+                    opencode_target.read_text(encoding="utf-8"), self._opencode_v8_source()
                 )
 
-    def test_v7_triple_is_idempotent(self) -> None:
+    def test_v8_triple_is_idempotent(self) -> None:
         temporary, herdr_target, terminal_target, opencode_target = self._target(
-            self._v7_source(), self._terminal_v5_source(), self._v6_source()
+            self._v7_source(), self._terminal_v5_source(), self._opencode_v8_source()
         )
         self.addCleanup(temporary.cleanup)
         before = (
@@ -344,20 +356,24 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
         )
 
     def test_readiness_loop_is_between_idle_guard_and_initialized(self) -> None:
-        source = self._v6_source()
+        source = self._opencode_v8_source()
         idle_end = source.index('raise TimeoutError("OpenCode CLI initialization timed out')
         readiness_start = source.index("loop = asyncio.get_running_loop()")
         initialized = source.index("self._initialized = True")
 
         self.assertLess(idle_end, readiness_start)
         self.assertLess(readiness_start, initialized)
-        self.assertEqual(source.count("get_backend().get_pane_current_command("), 1)
+        self.assertEqual(source.count("backend.get_pane_current_command("), 1)
+        self.assertIn('"Ask anything..." in backend.get_history(', source)
+        self.assertIn("tail_lines=40, strip_escapes=True", source)
         self.assertIn("deadline = loop.time() + 15.0", source)
         self.assertIn("await asyncio.sleep(0.1)", source)
         self.assertIn("within 15 seconds", source)
 
-    def test_initialize_waits_for_foreground_opencode(self) -> None:
-        temporary, _, _, opencode_target = self._target(self._v5_source(), self._terminal_v5_source(), self._v6_source())
+    def test_initialize_waits_for_foreground_opencode_and_rendered_prompt(self) -> None:
+        temporary, _, _, opencode_target = self._target(
+            self._v5_source(), self._terminal_v5_source(), self._opencode_v8_source()
+        )
         self.addCleanup(temporary.cleanup)
         namespace = self._opencode_namespace(opencode_target)
         backend = cast(Any, namespace["backend"])
@@ -367,14 +383,33 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
         provider = provider_type()
         self.assertTrue(asyncio.run(provider.initialize()))
         self.assertEqual(backend.process_queries, 2)
+        self.assertEqual(backend.history_queries, 1)
         self.assertTrue(provider._initialized)
 
-    def test_initialize_times_out_after_fifteen_seconds(self) -> None:
+    def test_initialize_waits_for_rendered_input_prompt(self) -> None:
         temporary, _, _, opencode_target = self._target(
-            self._v5_source(), self._terminal_v5_source(), self._v6_source()
+            self._v5_source(), self._terminal_v5_source(), self._opencode_v8_source()
         )
         self.addCleanup(temporary.cleanup)
         namespace = self._opencode_namespace(opencode_target)
+        backend = cast(Any, namespace["backend"])
+        backend.foreground_processes = ["opencode", "opencode"]
+        backend.history = ["OpenCode is starting", "Ask anything..."]
+        provider_type = cast(Callable[[], Any], namespace["OpenCodeCliProvider"])
+
+        self.assertTrue(asyncio.run(provider_type().initialize()))
+        self.assertEqual(backend.process_queries, 2)
+        self.assertEqual(backend.history_queries, 2)
+
+    def test_initialize_times_out_before_rendered_input_prompt(self) -> None:
+        temporary, _, _, opencode_target = self._target(
+            self._v5_source(), self._terminal_v5_source(), self._opencode_v8_source()
+        )
+        self.addCleanup(temporary.cleanup)
+        namespace = self._opencode_namespace(opencode_target)
+        backend = cast(Any, namespace["backend"])
+        backend.foreground_processes = ["opencode", "opencode"]
+        backend.history = ["OpenCode is starting", "OpenCode is starting"]
 
         class FakeLoop:
             def __init__(self) -> None:
@@ -521,7 +556,7 @@ class PatchCaoOpenCodeHerdrTests(unittest.TestCase):
         cases = (
             (ORIGINAL_HERDR_SOURCE, self._terminal_v5_source(), ORIGINAL_OPENCODE_SOURCE),
             (self._v3_source(), self._terminal_v5_source(), ORIGINAL_OPENCODE_SOURCE),
-            (ORIGINAL_HERDR_SOURCE, ORIGINAL_TERMINAL_SOURCE, self._v6_source()),
+            (ORIGINAL_HERDR_SOURCE, ORIGINAL_TERMINAL_SOURCE, self._opencode_v7_source()),
             (ORIGINAL_HERDR_SOURCE, ORIGINAL_TERMINAL_SOURCE, unknown_opencode),
             (unknown_herdr, ORIGINAL_TERMINAL_SOURCE, ORIGINAL_OPENCODE_SOURCE),
             (ORIGINAL_HERDR_SOURCE, unknown_terminal, ORIGINAL_OPENCODE_SOURCE),
