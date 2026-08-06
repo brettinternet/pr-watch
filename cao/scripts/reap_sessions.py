@@ -32,6 +32,7 @@ import fcntl
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -39,15 +40,18 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping
 from urllib import error, parse, request
 
-from cao_env import cao_root, control_dir, default_state_dir
+from cao_env import cao_root, control_dir, default_state_dir, work_directory_name
+import git_mirror
 from session_failures import load as load_failure
 from session_failures import prune as prune_failures
 from session_failures import remove as remove_failure
+from review_safety import SafetyError, canonicalize_pr_url
 
 PROFILES = frozenset({"pr-watch-reviewer", "pr-watch-babysitter"})
 DEFAULT_STALL_SECONDS = 1800
 REAPABLE = frozenset({"completed", "error"})
 TIMEOUT = 10.0
+EVICTION_GRACE_SECONDS = 86400
 
 
 def api_base() -> str:
@@ -230,6 +234,59 @@ def dispatch_record(session_name: str) -> dict[str, Any] | None:
     return None
 
 
+def live_checkout_names(observed: list[tuple[str, dict[str, Any]]]) -> set[str]:
+    """Map live CAO sessions to their per-dispatch checkout basenames."""
+    live: set[str] = set()
+    for session_name, _terminal in observed:
+        for prefix in ("review-", "babysit-"):
+            if session_name.startswith(prefix):
+                live.add(session_name.removeprefix(prefix))
+                break
+        record = dispatch_record(session_name)
+        if not isinstance(record, dict):
+            continue
+        pr_url = record.get("pr_url")
+        if not isinstance(pr_url, str):
+            continue
+        try:
+            canonical = canonicalize_pr_url(pr_url)
+        except SafetyError:
+            continue
+        live.add(work_directory_name(canonical, str(record.get("head_oid", ""))))
+    return live
+
+
+def evict_checkouts(live: set[str], *, grace_seconds: int, dry_run: bool) -> int:
+    """Evict idle, unclaimed reviewer worktrees without touching shared mirrors."""
+    try:
+        checkouts = tuple(git_mirror.checkouts_root().iterdir())
+    except OSError:
+        return 0
+    now = time.time()
+    evicted = 0
+    for checkout in checkouts:
+        if not checkout.is_dir() or checkout.name in live:
+            continue
+        try:
+            idle_for = now - checkout.stat().st_mtime
+        except OSError:
+            continue
+        if idle_for <= grace_seconds:
+            continue
+        if dry_run:
+            print(f"would evict: {checkout.name} (idle {int(idle_for)}s)")
+            evicted += 1
+            continue
+        shutil.rmtree(checkout, ignore_errors=True)
+        if checkout.exists():
+            continue
+        print(f"evicted: {checkout.name} (idle {int(idle_for)}s)")
+        evicted += 1
+    if evicted and not dry_run:
+        git_mirror.prune_all_mirrors()
+    return evicted
+
+
 def notify_permission_request(record: Mapping[str, Any]) -> bool | None:
     """Notify configured targets that a session needs an interactive answer."""
     pr_url = record.get("pr_url")
@@ -312,9 +369,18 @@ def main(argv: list[str]) -> int:
         help="Unchanged-output age before a session counts as stalled.",
     )
     parser.add_argument("--dry-run", action="store_true", help="Report only; reap nothing.")
+    parser.add_argument(
+        "--evict-grace-seconds",
+        type=int,
+        default=int(os.environ.get("PR_WATCH_WORK_GRACE_SECONDS") or EVICTION_GRACE_SECONDS),
+        help="Age before an unused reviewer checkout is evicted.",
+    )
     parsed = parser.parse_args(argv)
     if parsed.stall_seconds <= 0:
         print("--stall-seconds must be positive.", file=sys.stderr)
+        return 2
+    if parsed.evict_grace_seconds <= 0:
+        print("--evict-grace-seconds must be positive.", file=sys.stderr)
         return 2
 
     try:
@@ -411,13 +477,14 @@ def main(argv: list[str]) -> int:
         prune_failures(seen)
         save_stalls(stalls)
         prune_permission_alerts(seen)
+    evicted = evict_checkouts(live_checkout_names(observed), grace_seconds=parsed.evict_grace_seconds, dry_run=parsed.dry_run)
 
     if not observed:
-        print("No PR Watch CAO terminals.")
+        print(f"No PR Watch CAO terminals; {evicted} evicted.")
     else:
         print(
             f"Examined {len(observed)} terminal(s): "
-            f"{reaped} reaped, {stalled} stalled, {blocked} blocked, {orphaned} orphaned."
+            f"{reaped} reaped, {stalled} stalled, {blocked} blocked, {orphaned} orphaned, {evicted} evicted."
         )
     return 0
 

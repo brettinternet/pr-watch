@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import dispatch_babysit  # noqa: E402
 import dispatch_review  # noqa: E402
+import git_mirror  # noqa: E402
 import instruction_policy  # noqa: E402
 import watch_owned_prs  # noqa: E402
 import watch_review_requests  # noqa: E402
@@ -28,21 +29,23 @@ class DispatchCaoTests(unittest.TestCase):
     def setUp(self) -> None:
         self.real_write_review_context = dispatch_review.write_review_context
         self.real_write_numbered_diff = dispatch_review.write_numbered_diff
-        self.real_materialize_checkout = dispatch_review.materialize_checkout
         self._checkout = mock.patch.object(
             dispatch_review,
-            "materialize_checkout",
+            "materialize_worktree",
             side_effect=lambda _pr_url, _head_oid, workdir: workdir / "repo",
         )
         self._context = mock.patch.object(dispatch_review, "write_review_context")
-        self._checkout.start()
         self._diff = mock.patch.object(dispatch_review, "write_numbered_diff", side_effect=lambda _pr_url, workdir: workdir / "context" / "diff.txt")
+        self._mirror_root = mock.patch.object(git_mirror, "cao_root", side_effect=lambda: dispatch_review.cao_root())
+        self._checkout.start()
         self._context.start()
-
         self._diff.start()
+        self._mirror_root.start()
+
     def tearDown(self) -> None:
-        self._context.stop()
+        self._mirror_root.stop()
         self._diff.stop()
+        self._context.stop()
         self._checkout.stop()
     def test_provider_validation_rejects_omp(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -158,7 +161,7 @@ class DispatchCaoTests(unittest.TestCase):
                     "--working-directory",
                 ],
             )
-            self.assertEqual(command[13], str(fixture_root / ".work" / "acme-widgets-7-head-seven"))
+            self.assertEqual(command[13], str(fixture_root / ".work" / "checkouts" / "acme-widgets-7-head-seven"))
             message = command[-1]
             self.assertIn("PR URL: https://github.com/acme/widgets/pull/7", message)
             self.assertIn("Head OID: head-seven", message)
@@ -169,7 +172,7 @@ class DispatchCaoTests(unittest.TestCase):
             self.assertIn(str(fixture_root / "scripts" / "request-review-approval.sh"), message)
             self.assertIn(str(Path(state).resolve()), message)
             self.assertIn("Direct reviewer: brett", message)
-            self.assertTrue((fixture_root / ".work" / "acme-widgets-7-head-seven").is_dir())
+            self.assertTrue((fixture_root / ".work" / "checkouts" / "acme-widgets-7-head-seven").is_dir())
 
             record = json.loads((Path(state) / "dispatches.jsonl").read_text(encoding="utf-8"))
             self.assertEqual(record["session_name"], "cao-review-session")
@@ -213,7 +216,7 @@ class DispatchCaoTests(unittest.TestCase):
                 dispatch_review, "cao_root", return_value=fixture_root
             ), mock.patch.object(dispatch_review, "compose_instructions", return_value="instructions"), mock.patch.object(
                 dispatch_review, "reserve_dispatch_and_issue_authorization", return_value="authorization-token"
-            ), mock.patch.object(dispatch_review, "materialize_checkout", side_effect=RuntimeError("clone failed")), mock.patch.object(
+            ), mock.patch.object(dispatch_review, "materialize_worktree", side_effect=RuntimeError("clone failed")), mock.patch.object(
                 dispatch_review, "cao_command"
             ) as launch, mock.patch.object(dispatch_review, "install_agent_profile"):
                 self.assertEqual(
@@ -242,51 +245,13 @@ class DispatchCaoTests(unittest.TestCase):
             records = [json.loads(line) for line in (Path(state) / "events.jsonl").read_text().splitlines()]
             self.assertEqual(records[-1]["error"], "bad diff response")
 
-    def test_materialize_checkout_pins_authorized_head_and_reuses_matching_head(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            workdir = Path(directory)
-            success = subprocess.CompletedProcess([], 0, "head-seven\n", "")
-            with mock.patch.object(
-                dispatch_review,
-                "_run_checked",
-                side_effect=[success, success, success, success],
-            ) as run:
-                repo_dir = self.real_materialize_checkout(PR, "head-seven", workdir)
-            self.assertEqual(repo_dir, workdir / "repo")
-            self.assertEqual(
-                run.call_args_list[0].args[0],
-                ["git", "clone", "--filter=blob:none", "--no-checkout", "https://github.com/acme/widgets.git", str(workdir / "repo")],
-            )
-            self.assertEqual(run.call_args_list[1].args[0], ["git", "-C", str(workdir / "repo"), "fetch", "--filter=blob:none", "origin", "head-seven"])
-            (workdir / "repo" / ".git").mkdir(parents=True)
-            clean = subprocess.CompletedProcess([], 0, "", "")
-            detached = subprocess.CompletedProcess([], 0, "HEAD\n", "")
-            with mock.patch.object(dispatch_review, "_run_checked", side_effect=[clean, success, detached]) as reuse:
-                self.assertEqual(self.real_materialize_checkout(PR, "head-seven", workdir), workdir / "repo")
-            self.assertEqual(reuse.call_args_list[0].args[0], ["git", "-C", str(workdir / "repo"), "status", "--porcelain"])
-            self.assertEqual(reuse.call_args_list[-1].args[0], ["git", "-C", str(workdir / "repo"), "rev-parse", "--abbrev-ref", "HEAD"])
-
-    def test_materialize_checkout_refreshes_attached_head_and_rejects_dirty_reuse(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            workdir = Path(directory)
-            repo_dir = workdir / "repo"
-            (repo_dir / ".git").mkdir(parents=True)
-            clean = subprocess.CompletedProcess([], 0, "", "")
-            head = subprocess.CompletedProcess([], 0, "head-seven\n", "")
-            attached = subprocess.CompletedProcess([], 0, "main\n", "")
-            with mock.patch.object(dispatch_review, "_run_checked", side_effect=[clean, head, attached, clean, clean, head]):
-                self.real_materialize_checkout(PR, "head-seven", workdir)
-            dirty = subprocess.CompletedProcess([], 0, " M file.py\n", "")
-            with mock.patch.object(dispatch_review, "_run_checked", return_value=dirty):
-                with self.assertRaisesRegex(RuntimeError, "not clean"):
-                    self.real_materialize_checkout(PR, "head-seven", workdir)
 
     def test_review_context_writes_intent_and_threads_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             workdir = Path(directory)
             intent = subprocess.CompletedProcess([], 0, '{"title":"Intent","body":"Body","closingIssuesReferences":[]}', "")
             threads = subprocess.CompletedProcess([], 0, '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}', "")
-            with mock.patch.object(dispatch_review, "_run_checked", side_effect=[intent, threads]) as run:
+            with mock.patch.object(dispatch_review, "run_checked", side_effect=[intent, threads]) as run:
                 self.real_write_review_context(PR, workdir)
             self.assertEqual(json.loads((workdir / "context" / "intent.json").read_text()), {"title": "Intent", "body": "Body", "closingIssuesReferences": []})
             self.assertEqual(json.loads((workdir / "context" / "threads.json").read_text()), {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}})
@@ -354,7 +319,9 @@ class DispatchCaoTests(unittest.TestCase):
             fixture_root = Path(fixture)
             with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
                 dispatch_babysit, "cao_root", return_value=fixture_root
-            ), mock.patch.object(dispatch_babysit, "compose_instructions", return_value="babysit instructions"), mock.patch.object(
+            ), mock.patch.object(git_mirror, "cao_root", return_value=fixture_root), mock.patch.object(
+                dispatch_babysit, "compose_instructions", return_value="babysit instructions"
+            ), mock.patch.object(
                 dispatch_babysit,
                 "cao_command",
                 return_value=subprocess.CompletedProcess(["cao"], 0, "Session created: babysit-session\n", ""),
@@ -398,7 +365,7 @@ class DispatchCaoTests(unittest.TestCase):
                     "--working-directory",
                 ],
             )
-            self.assertEqual(command[13], str(fixture_root / ".work" / "acme-widgets-7-head-seven"))
+            self.assertEqual(command[13], str(fixture_root / ".work" / "checkouts" / "acme-widgets-7-head-seven"))
             self.assertIn("Reviewer: octocat", command[-1])
             self.assertIn("babysit instructions", command[-1])
             self.assertIn("--event babysit-ready", command[-1])

@@ -11,7 +11,9 @@ The implementation has two pipelines:
 - **Review requests** discover eligible PRs, apply scope/check/direct-request gates, issue a head-bound authorization, then launch a `pr-watch-reviewer` CAO session.
 - **Owned PR babysitting** discovers the authenticated user's PRs and launches a `pr-watch-babysitter` session to work CI and review feedback. Babysitters never publish reviews.
 
-Discovery state is JSONL plus heartbeat files in `cao/.pr-watch/`; CAO sessions and profiles are in `cao/.cao/`; per-PR agent work directories are in `cao/.work/`.
+Discovery state is JSONL plus heartbeat files in `cao/.pr-watch/`; CAO sessions and profiles are in `cao/.cao/`. Reviewer inspection uses shared bare mirrors in `cao/.work/mirrors/` and per-dispatch checkouts in `cao/.work/checkouts/`; `task cao:sessions:reap` evicts unused checkouts after `PR_WATCH_WORK_GRACE_SECONDS` (24 hours by default). After upgrading, run `trash cao/.work` once to remove the obsolete layout. Set `PR_WATCH_LOCAL_CLONES` to colon-separated directories containing existing clones to seed mirrors with read-only hardlinks.
+
+Changed-file static analysis is deliberately not run in review checkouts. Fresh checkouts lack each PR's dependencies, which makes type-analyzer absence unreliable and installing those dependencies would execute untrusted code. CI annotations were also measured as non-actionable for the configured repository. No analyzer or annotation result is used as negative evidence; only an existing diagnostic may suppress a duplicate finding.
 
 ## Setup
 

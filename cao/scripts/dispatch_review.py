@@ -20,6 +20,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
+from git_mirror import checkouts_root, materialize_worktree, run_checked
 from cao_env import cao_command, cao_root, control_dir, default_state_dir, install_agent_profile, map_provider, parse_session_name, resolve_notification_hook, resolve_notification_methods, work_directory_name, work_session_name
 from pr_diff import changed_files, render_numbered_patch
 from session_failures import failure_dir
@@ -70,14 +71,6 @@ In approval mode, stage the initial draft and every user-requested revision with
 )
 
 
-def _run_checked(command: list[str], error: str) -> subprocess.CompletedProcess[str]:
-    try:
-        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
-    except OSError as exc:
-        raise RuntimeError(f"{error}: {exc}") from exc
-    if result.returncode:
-        raise RuntimeError(f"{error}: {result.stderr.strip() or 'command failed'}")
-    return result
 
 
 def _repository_parts(pr_url: str) -> tuple[str, str, str]:
@@ -85,39 +78,10 @@ def _repository_parts(pr_url: str) -> tuple[str, str, str]:
     return owner, repository, number
 
 
-def materialize_checkout(pr_url: str, head_oid: str, workdir: Path) -> Path:
-    """Create or refresh the detached, head-pinned reviewer checkout."""
-    owner, repository, _ = _repository_parts(pr_url)
-    repo_dir = workdir / "repo"
-    if repo_dir.exists():
-        if not (repo_dir / ".git").exists():
-            raise RuntimeError(f"Reviewer checkout path is not a Git repository: {repo_dir}")
-        status = _run_checked(["git", "-C", str(repo_dir), "status", "--porcelain"], "Could not inspect reviewer checkout")
-        if status.stdout.strip():
-            raise RuntimeError("Reviewer checkout is not clean")
-        try:
-            current = _run_checked(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], "Could not read reviewer checkout HEAD")
-        except RuntimeError:
-            current = None
-        if current is not None and current.stdout.strip() == head_oid:
-            branch = _run_checked(["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"], "Could not inspect reviewer checkout branch")
-            if branch.stdout.strip() == "HEAD":
-                return repo_dir
-    else:
-        _run_checked(
-            ["git", "clone", "--filter=blob:none", "--no-checkout", f"https://github.com/{owner}/{repository}.git", str(repo_dir)],
-            "Could not clone reviewer checkout",
-        )
-    _run_checked(["git", "-C", str(repo_dir), "fetch", "--filter=blob:none", "origin", head_oid], "Could not fetch reviewer head")
-    _run_checked(["git", "-C", str(repo_dir), "checkout", "--detach", head_oid], "Could not check out reviewer head")
-    current = _run_checked(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], "Could not read reviewer checkout HEAD")
-    if current.stdout.strip() != head_oid:
-        raise RuntimeError("Reviewer checkout did not resolve to the authorized head")
-    return repo_dir
 
 
 def _write_json_context(path: Path, command: list[str], error: str) -> None:
-    result = _run_checked(command, error)
+    result = run_checked(command, error)
     try:
         value = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
@@ -479,10 +443,10 @@ def main(argv: list[str]) -> int:
         return fail(str(exc), RATE_LIMIT_EXIT_CODE)
     except SafetyError as exc:
         return fail(str(exc), SAFETY_EXIT_CODE)
-    workdir = cao_root() / ".work" / work_directory_name(pr_url, head_oid)
+    workdir = checkouts_root() / work_directory_name(pr_url, head_oid)
     workdir.mkdir(parents=True, exist_ok=True)
     try:
-        repo_dir = materialize_checkout(pr_url, head_oid, workdir)
+        repo_dir = materialize_worktree(pr_url, head_oid, workdir)
         write_review_context(pr_url, workdir)
         diff_file = write_numbered_diff(pr_url, workdir)
     except (RuntimeError, SafetyError) as exc:

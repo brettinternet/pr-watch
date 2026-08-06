@@ -12,6 +12,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
+from git_mirror import checkouts_root
 from cao_env import cao_command, cao_root, control_dir, default_state_dir, install_agent_profile, map_provider, parse_session_name, resolve_notification_hook, resolve_notification_methods, work_directory_name, work_session_name
 from session_failures import failure_dir
 from dispatch_review import append_jsonl, emit_event, fail, json_compact
@@ -196,7 +197,7 @@ def main(argv: list[str]) -> int:
         "notification_hook": hook,
         "notification_methods": notification_methods,
     }
-    workdir = cao_root() / ".work" / work_directory_name(pr_url, head_oid)
+    workdir = checkouts_root() / work_directory_name(pr_url, head_oid)
     workdir.mkdir(parents=True, exist_ok=True)
     hook_arg = f" --hook {shlex.quote(hook)}" if hook else ""
     method_arg = f' --methods "{notification_methods}"' if notification_methods else ""

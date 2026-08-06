@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import reap_sessions  # noqa: E402
+import git_mirror  # noqa: E402
 import session_failures  # noqa: E402
 
 
@@ -40,6 +41,10 @@ class ReapSessionsTests(unittest.TestCase):
         self.addCleanup(failure_patcher.stop)
         self.addCleanup(self._temporary.cleanup)
         self.control = control
+        self.cao_root = Path(self._temporary.name) / "cao"
+        mirror_patcher = mock.patch.object(git_mirror, "cao_root", lambda: self.cao_root)
+        mirror_patcher.start()
+        self.addCleanup(mirror_patcher.stop)
         self.deleted: list[str] = []
 
     def run_reaper(
@@ -71,6 +76,13 @@ class ReapSessionsTests(unittest.TestCase):
         ):
             code = reap_sessions.main(argv or [])
         return code, stdout.getvalue()
+
+    def checkout(self, name: str, *, ancient: bool = False) -> Path:
+        path = git_mirror.checkouts_root() / name
+        path.mkdir(parents=True)
+        if ancient:
+            os.utime(path, (0, 0))
+        return path
 
     def stalls(self) -> dict[str, dict[str, object]]:
         return json.loads((self.control / "session-activity.json").read_text(encoding="utf-8"))
@@ -249,6 +261,48 @@ class ReapSessionsTests(unittest.TestCase):
         }
         (self.control / "session-dispatches.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
         self.assertEqual(reap_sessions.dispatch_record("cao-session"), record)
+
+    def test_live_session_checkout_is_never_evicted_even_when_ancient(self) -> None:
+        name = "acme-widgets-7-head-seven"
+        checkout = self.checkout(name, ancient=True)
+        (self.control / "session-dispatches.jsonl").write_text(
+            json.dumps({"session_name": "cao-session", "pr_url": "https://github.com/acme/widgets/pull/7", "head_oid": "head-seven"}) + "\n",
+            encoding="utf-8",
+        )
+        code, output = self.run_reaper([terminal("aaaaaaaa", "idle")])
+        self.assertEqual(code, 0)
+        self.assertTrue(checkout.is_dir())
+        self.assertNotIn("evicted:", output)
+
+    def test_ancient_unclaimed_checkout_is_evicted(self) -> None:
+        checkout = self.checkout("acme-widgets-7-old", ancient=True)
+        code, output = self.run_reaper([])
+        self.assertEqual(code, 0)
+        self.assertFalse(checkout.exists())
+        self.assertIn("evicted: acme-widgets-7-old", output)
+
+    def test_fresh_unclaimed_checkout_is_preserved(self) -> None:
+        checkout = self.checkout("acme-widgets-7-fresh")
+        code, output = self.run_reaper([])
+        self.assertEqual(code, 0)
+        self.assertTrue(checkout.is_dir())
+        self.assertNotIn("evicted:", output)
+
+    def test_dry_run_reports_checkout_without_deleting_it(self) -> None:
+        checkout = self.checkout("acme-widgets-7-old", ancient=True)
+        code, output = self.run_reaper([], argv=["--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertTrue(checkout.is_dir())
+        self.assertIn("would evict: acme-widgets-7-old", output)
+
+    def test_eviction_never_touches_mirrors(self) -> None:
+        mirror = git_mirror.mirrors_root() / "acme-widgets.git"
+        mirror.mkdir(parents=True)
+        marker = mirror / "marker"
+        marker.write_text("keep", encoding="utf-8")
+        self.checkout("acme-widgets-7-old", ancient=True)
+        self.run_reaper([])
+        self.assertTrue(marker.exists())
 
     def test_processing_survives_until_output_goes_stale(self) -> None:
         """A changing output buffer means the agent is working, not hung."""
