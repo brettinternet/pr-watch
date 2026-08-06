@@ -97,6 +97,12 @@ class CaoEnvironmentTests(unittest.TestCase):
             cao_env.work_session_name("review", "https://github.com/acme/widgets/pull/7", ""),
         )
 
+    def test_work_directory_name_matches_session_revision(self) -> None:
+        pr_url = "https://github.com/acme/widgets/pull/7"
+        self.assertEqual(cao_env.work_directory_name(pr_url, "a1b2c3d4e5f6g7h8"), "acme-widgets-7-a1b2c3d4e5f6")
+        self.assertEqual(cao_env.work_directory_name(pr_url, ""), "acme-widgets-7")
+        self.assertTrue(cao_env.work_directory_name(pr_url, "!!!!").endswith(cao_env.work_session_name("review", pr_url, "!!!!").rsplit("-", 1)[1]))
+
 
     def test_cao_command_injects_project_home_and_preserves_kwargs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

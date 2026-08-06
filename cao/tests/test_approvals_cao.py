@@ -34,8 +34,11 @@ class ApprovalsCaoTests(unittest.TestCase):
         self.cao_dotenv.write_text("PR_WATCH_REPOSITORY=acme/widgets\n", encoding="utf-8")
         self._cao_root_patch = mock.patch.object(review_safety, "cao_root", return_value=self.cao_fixture_root)
         self._cao_root_patch.start()
+        self._posted_fingerprints_patch = mock.patch.object(approvals, "posted_fingerprints", return_value=set())
+        self._posted_fingerprints_patch.start()
 
     def tearDown(self) -> None:
+        self._posted_fingerprints_patch.stop()
         self._cao_root_patch.stop()
         self._cao_fixture.cleanup()
     def env(self, control: str, state: str, **values: str) -> dict[str, str]:
@@ -152,11 +155,11 @@ class ApprovalsCaoTests(unittest.TestCase):
                     subprocess.CompletedProcess([], 0, '{"users": [], "teams": []}', ""),
                     subprocess.CompletedProcess([], 0, "", ""),
                 ],
-            ) as run, mock.patch.object(approvals, "post_review", return_value=(0, False)) as post, mock.patch.object(
-                approvals, "_notify"
-            ) as notify, mock.patch.object(approvals, "_close_session") as close:
+            ) as run, mock.patch.object(approvals, "pull_request_anchors", return_value={"src/auth.py": ({42}, set())}), mock.patch.object(
+                approvals, "post_review", return_value=(0, False)
+            ) as post, mock.patch.object(approvals, "_notify") as notify, mock.patch.object(approvals, "_close_session") as close:
                 self.assertEqual(approvals.main(["approve", "--pr", PR]), 0)
-            post.assert_called_once_with(PR, review_safety.canonical_review(REVIEW))
+            post.assert_called_once_with(PR, review_safety.deduplicate_review_comments(review_safety.canonical_review(REVIEW), set()))
             notify.assert_called_once()
             self.assertEqual(notify.call_args.kwargs["event"], "reviewed")
             close.assert_called_once()
@@ -185,11 +188,13 @@ class ApprovalsCaoTests(unittest.TestCase):
                 response.__enter__.return_value = response
                 with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
                     approvals.subprocess, "run", return_value=head
-                ), mock.patch.object(approvals, "post_review", return_value=(0, False)) as post, mock.patch.object(
-                    approvals, "_notify"
-                ), mock.patch.object(approvals.request, "urlopen", return_value=response) as urlopen:
+                ), mock.patch.object(approvals, "pull_request_anchors", return_value={"src/auth.py": ({42, 43}, set())}), mock.patch.object(
+                    approvals, "post_review", return_value=(0, False)
+                ) as post, mock.patch.object(approvals, "_notify"), mock.patch.object(
+                    approvals.request, "urlopen", return_value=response
+                ) as urlopen:
                     self.assertEqual(approvals.main(argv), 0)
-                post.assert_called_once_with(PR, review_safety.canonical_review(expected))
+                post.assert_called_once_with(PR, review_safety.deduplicate_review_comments(review_safety.canonical_review(expected), set()))
                 sent = urlopen.call_args.args[0]
                 self.assertEqual(sent.get_method(), "DELETE")
                 self.assertTrue(sent.full_url.endswith("/sessions/review-session"))
@@ -229,8 +234,42 @@ class ApprovalsCaoTests(unittest.TestCase):
             head = subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": HEAD, "state": "OPEN"}), "")
             with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
                 approvals.subprocess, "run", return_value=head
-            ), mock.patch.object(approvals, "post_review", return_value=(1, True)):
+            ), mock.patch.object(approvals, "pull_request_anchors", return_value={"src/auth.py": ({42}, set())}), mock.patch.object(
+                approvals, "post_review", return_value=(1, True)
+            ):
                 self.assertEqual(approvals.main(["approve", "--pr", PR]), 1)
+            record = json.loads((Path(control) / "review-authorizations.json").read_text(encoding="utf-8"))[token]
+            self.assertFalse(record["consumed"])
+
+    def test_approve_rejects_illegal_anchor_without_consuming_publication_token(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            environment = self.env(control, state)
+            token = self.gate_with_draft(control, state)
+            head = subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": HEAD, "state": "OPEN"}), "")
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                approvals.subprocess, "run", return_value=head
+            ), mock.patch.object(approvals, "pull_request_anchors", return_value={"src/auth.py": ({43}, set())}), mock.patch.object(
+                approvals, "post_review"
+            ) as post:
+                self.assertEqual(approvals.main(["approve", "--pr", PR]), review_safety.SAFETY_EXIT_CODE)
+            post.assert_not_called()
+            records = json.loads((Path(control) / "review-authorizations.json").read_text(encoding="utf-8"))
+            self.assertFalse(records[token]["consumed"])
+
+    def test_approve_skips_all_duplicate_inline_findings_without_consuming_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as control, tempfile.TemporaryDirectory() as state:
+            environment = self.env(control, state)
+            token = self.gate_with_draft(control, state)
+            head = subprocess.CompletedProcess([], 0, json.dumps({"headRefOid": HEAD, "state": "OPEN"}), "")
+            fingerprint = review_safety.comment_fingerprint("src/auth.py", 42, REVIEW["comments"][0]["body"])
+            with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(
+                approvals.subprocess, "run", return_value=head
+            ), mock.patch.object(approvals, "pull_request_anchors", return_value={"src/auth.py": ({42}, set())}), mock.patch.object(
+                approvals, "posted_fingerprints", return_value={fingerprint}
+            ), mock.patch.object(approvals, "post_review") as post, mock.patch("sys.stdout") as output:
+                self.assertEqual(approvals.main(["approve", "--pr", PR]), 0)
+            post.assert_not_called()
+            self.assertIn("Every finding was already posted on this pull request; nothing new to publish.", "".join(call.args[0] for call in output.write.call_args_list))
             record = json.loads((Path(control) / "review-authorizations.json").read_text(encoding="utf-8"))[token]
             self.assertFalse(record["consumed"])
     def test_approve_terminates_when_direct_reviewer_is_removed(self) -> None:

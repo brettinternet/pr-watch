@@ -11,6 +11,7 @@ from urllib import error, parse, request
 
 from cao_env import cao_root, default_state_dir, resolve_notification_hook, resolve_notification_methods
 from publish_review import _head_and_state, post_review
+from pr_diff import pull_request_anchors
 from request_review_approval import _render_review
 from review_safety import (
     SAFETY_EXIT_CODE,
@@ -19,13 +20,16 @@ from review_safety import (
     activate_gate_authorization,
     canonical_review,
     canonicalize_pr_url,
+    deduplicate_review_comments,
     direct_reviewer_requested,
+    posted_fingerprints,
     publication_environment,
     requested_reviewers_endpoint,
     restore_authorization_after_rejected_publication,
     review_digest,
     safety_lock,
     terminate_gate,
+    validate_anchors,
 )
 
 
@@ -205,6 +209,11 @@ def _approve(environment: dict[str, str], canonical: str, digest: str = "") -> i
             terminate_gate(token, reason="direct-reviewer-removed", env=environment)
             _close_session(environment, record)
             raise SafetyError("Direct review request was removed before approval")
+    validate_anchors(review, pull_request_anchors(canonical))
+    publication_review = deduplicate_review_comments(review, posted_fingerprints(canonical))
+    if publication_review["event"] == "COMMENT" and authorization_inline_comments(record) and not publication_review["comments"]:
+        print("Every finding was already posted on this pull request; nothing new to publish.")
+        return 0
     fresh = activate_gate_authorization(
         token,
         canonical,
@@ -217,7 +226,7 @@ def _approve(environment: dict[str, str], canonical: str, digest: str = "") -> i
     from review_safety import consume_authorization
 
     consume_authorization(fresh, canonical, direct_reviewer=direct_reviewer, env=environment)
-    result, rejected = post_review(canonical, review)
+    result, rejected = post_review(canonical, publication_review)
     if rejected:
         try:
             restore_authorization_after_rejected_publication(fresh, canonical, direct_reviewer=direct_reviewer, env=environment)

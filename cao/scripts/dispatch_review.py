@@ -20,7 +20,8 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-from cao_env import cao_command, cao_root, control_dir, default_state_dir, install_agent_profile, map_provider, parse_session_name, resolve_notification_hook, resolve_notification_methods, work_session_name
+from cao_env import cao_command, cao_root, control_dir, default_state_dir, install_agent_profile, map_provider, parse_session_name, resolve_notification_hook, resolve_notification_methods, work_directory_name, work_session_name
+from pr_diff import changed_files, render_numbered_patch
 from session_failures import failure_dir
 from instruction_policy import (
     DEFAULT_VOICE_INSTRUCTIONS_FILE,
@@ -53,6 +54,10 @@ Authorization token: $authorization
 Notification methods: $notification_methods
 State directory: $state_dir
 Review file: $review_file
+Repository checkout: $repo_dir
+PR intent: $intent_file
+Review threads: $threads_file
+Numbered diff: $diff_file
 
 Instructions:
 $instructions
@@ -63,6 +68,106 @@ After automatic publication, notify with: $notify_script_arg --event reviewed --
 In approval mode, stage the initial draft and every user-requested revision with the supplied approval command. Never publish it yourself. The approval command reports the actual detached CAO session name and the project-scoped follow-up and tmux attach commands. A human approves a staged digest with the external approval CLI.
 """
 )
+
+
+def _run_checked(command: list[str], error: str) -> subprocess.CompletedProcess[str]:
+    try:
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    except OSError as exc:
+        raise RuntimeError(f"{error}: {exc}") from exc
+    if result.returncode:
+        raise RuntimeError(f"{error}: {result.stderr.strip() or 'command failed'}")
+    return result
+
+
+def _repository_parts(pr_url: str) -> tuple[str, str, str]:
+    owner, repository, _, number = pr_url.removeprefix("https://github.com/").split("/")
+    return owner, repository, number
+
+
+def materialize_checkout(pr_url: str, head_oid: str, workdir: Path) -> Path:
+    """Create or refresh the detached, head-pinned reviewer checkout."""
+    owner, repository, _ = _repository_parts(pr_url)
+    repo_dir = workdir / "repo"
+    if repo_dir.exists():
+        if not (repo_dir / ".git").exists():
+            raise RuntimeError(f"Reviewer checkout path is not a Git repository: {repo_dir}")
+        try:
+            current = _run_checked(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], "Could not read reviewer checkout HEAD")
+        except RuntimeError:
+            current = None
+        if current is not None and current.stdout.strip() == head_oid:
+            return repo_dir
+    else:
+        _run_checked(
+            ["git", "clone", "--filter=blob:none", "--no-checkout", f"https://github.com/{owner}/{repository}.git", str(repo_dir)],
+            "Could not clone reviewer checkout",
+        )
+    _run_checked(["git", "-C", str(repo_dir), "fetch", "--filter=blob:none", "origin", head_oid], "Could not fetch reviewer head")
+    _run_checked(["git", "-C", str(repo_dir), "checkout", "--detach", head_oid], "Could not check out reviewer head")
+    current = _run_checked(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], "Could not read reviewer checkout HEAD")
+    if current.stdout.strip() != head_oid:
+        raise RuntimeError("Reviewer checkout did not resolve to the authorized head")
+    return repo_dir
+
+
+def _write_json_context(path: Path, command: list[str], error: str) -> None:
+    result = _run_checked(command, error)
+    try:
+        value = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"{error}: GitHub returned malformed JSON") from exc
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError(f"Could not write review context: {exc}") from exc
+
+
+def write_review_context(pr_url: str, workdir: Path) -> None:
+    """Write untrusted PR intent and resolved review-thread evidence."""
+    owner, repository, number = _repository_parts(pr_url)
+    context_dir = workdir / "context"
+    _write_json_context(
+        context_dir / "intent.json",
+        ["gh", "pr", "view", pr_url, "--json", "title,body,closingIssuesReferences"],
+        "Could not read pull-request intent",
+    )
+    query = """query ReviewThreads($owner: String!, $repository: String!, $number: Int!) {
+  repository(owner: $owner, name: $repository) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100) {
+        nodes { isResolved comments(first: 100) { nodes { path line author { login } body } } }
+      }
+    }
+  }
+}"""
+    _write_json_context(
+        context_dir / "threads.json",
+        ["gh", "api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"repository={repository}", "-F", f"number={number}"],
+        "Could not read pull-request review threads",
+    )
+
+
+def write_numbered_diff(pr_url: str, workdir: Path) -> Path:
+    """Write the model-facing numbered rendering of GitHub's changed patches."""
+    sections: list[str] = []
+    for changed in changed_files(pr_url):
+        path = changed.get("filename")
+        if not isinstance(path, str) or not path:
+            raise RuntimeError("GitHub returned a changed file without a filename")
+        patch = changed.get("patch")
+        if isinstance(patch, str):
+            sections.append(render_numbered_patch(path, patch).rstrip("\n"))
+        else:
+            sections.append(f"## File: '{path}'\nChanged but not renderable as a text patch.")
+    diff_file = workdir / "context" / "diff.txt"
+    try:
+        diff_file.parent.mkdir(parents=True, exist_ok=True)
+        diff_file.write_text("\n\n".join(sections) + ("\n" if sections else ""), encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError(f"Could not write numbered pull-request diff: {exc}") from exc
+    return diff_file
 USAGE = """Usage: scripts/dispatch-review.sh --pr URL [options]
 
 Dispatch one fixed `pr-watch-reviewer` profile through CAO.
@@ -369,8 +474,16 @@ def main(argv: list[str]) -> int:
         return fail(str(exc), RATE_LIMIT_EXIT_CODE)
     except SafetyError as exc:
         return fail(str(exc), SAFETY_EXIT_CODE)
-    workdir = cao_root() / ".work" / f"{pr_url.split('/')[3]}-{pr_url.split('/')[4]}-{pr_url.rsplit('/', 1)[1]}"
+    workdir = cao_root() / ".work" / work_directory_name(pr_url, head_oid)
     workdir.mkdir(parents=True, exist_ok=True)
+    try:
+        repo_dir = materialize_checkout(pr_url, head_oid, workdir)
+        write_review_context(pr_url, workdir)
+        diff_file = write_numbered_diff(pr_url, workdir)
+    except RuntimeError as exc:
+        failed_record(state_dir, timestamp, pr_url, head_oid, dispatch_policy_hash, str(exc))
+        print(f"CAO dispatch failed for {pr_url}: {exc}", file=sys.stderr)
+        return 1
     review_file = workdir / "REVIEW.json"
     notification_hook = hook or "none"
     hook_arg = f" --hook {shlex.quote(hook)}" if hook else ""
@@ -390,7 +503,11 @@ def main(argv: list[str]) -> int:
         state_dir=str(state_dir),
         review_file=str(review_file),
         review_file_arg=review_file_arg,
+        repo_dir=str(repo_dir),
+        intent_file=str(workdir / "context" / "intent.json"),
+        threads_file=str(workdir / "context" / "threads.json"),
         instructions=instructions,
+        diff_file=str(diff_file),
         publish_script_arg=shlex.quote(str(cao_root() / "scripts" / "publish-review.sh")),
         approval_script_arg=shlex.quote(str(cao_root() / "scripts" / "request-review-approval.sh")),
         notify_script_arg=shlex.quote(str(cao_root() / "scripts" / "notify.sh")),
