@@ -118,6 +118,112 @@ class DispatchCaoTests(unittest.TestCase):
         self.assertEqual(babysit_values["escalation_effort"], "max")
 
 
+    def test_long_review_session_names_keep_digest_identity_and_attempt_suffix(self) -> None:
+        owner = "o" * 39
+        repo_prefix = "r" * 99
+        bases = [
+            dispatch_review.work_session_name(
+                "review",
+                f"https://github.com/{owner}/{repo_prefix}a/pull/123456",
+                "a" * 40,
+            ),
+            dispatch_review.work_session_name(
+                "review",
+                f"https://github.com/{owner}/{repo_prefix}b/pull/123456",
+                "a" * 40,
+            ),
+        ]
+        attempt = "0123456789abcdef"
+        names = [dispatch_review.build_requested_session_name(base, attempt) for base in bases]
+
+        for base, name in zip(bases, names):
+            digest = hashlib.sha256(base.encode("utf-8")).hexdigest()[: dispatch_review.SESSION_IDENTITY_DIGEST_LENGTH]
+            readable_prefix_length = (
+                dispatch_review.CAO_SESSION_NAME_MAX_LENGTH
+                - len(f"-{attempt}")
+                - dispatch_review.SESSION_IDENTITY_DIGEST_LENGTH
+                - len("-")
+            )
+            self.assertLessEqual(len(name), dispatch_review.CAO_SESSION_NAME_MAX_LENGTH)
+            self.assertLessEqual(
+                len(f"cao-{name}"), dispatch_review.CAO_EFFECTIVE_SESSION_NAME_MAX_LENGTH
+            )
+            self.assertRegex(name, rf"-{attempt}\Z")
+            self.assertIn(f"-{digest}-{attempt}", name)
+            self.assertTrue(name.startswith(base[:readable_prefix_length]))
+            self.assertEqual(name, dispatch_review.build_requested_session_name(base, attempt))
+        self.assertNotEqual(names[0], names[1])
+
+    def test_sixty_character_requested_base_retries_with_bounded_unique_names(self) -> None:
+        base = "r" * dispatch_review.CAO_SESSION_NAME_MAX_LENGTH
+        names = [
+            dispatch_review.build_requested_session_name(base, attempt)
+            for attempt in ("0123456789abcdef", "fedcba9876543210")
+        ]
+
+        self.assertNotEqual(names[0], names[1])
+        for name, attempt in zip(names, ("0123456789abcdef", "fedcba9876543210")):
+            self.assertLessEqual(len(name), dispatch_review.CAO_SESSION_NAME_MAX_LENGTH)
+            self.assertLessEqual(
+                len(f"cao-{name}"), dispatch_review.CAO_EFFECTIVE_SESSION_NAME_MAX_LENGTH
+            )
+            self.assertRegex(name, rf"-{attempt}\Z")
+
+    def test_review_launch_bounds_long_github_identity_before_attempt_suffix(self) -> None:
+        owner = "o" * 39
+        repo = ("r" * 99) + "a"
+        repository = f"{owner}/{repo}"
+        pr_url = f"https://github.com/{repository}/pull/123456"
+        head_oid = "a" * 40
+        with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
+            fixture_root = Path(fixture)
+            with mock.patch.dict(
+                os.environ,
+                {"PR_WATCH_REPOSITORY": repository},
+                clear=True,
+            ), mock.patch.object(dispatch_review, "cao_root", return_value=fixture_root), mock.patch.object(
+                dispatch_review, "control_dir", return_value=fixture_root / "control"
+            ), mock.patch.object(dispatch_review, "compose_instructions", return_value="instructions"), mock.patch.object(
+                dispatch_review,
+                "reserve_dispatch_and_issue_authorization",
+                return_value="authorization-token",
+            ), mock.patch.object(dispatch_review, "bind_gate_session"), mock.patch.object(
+                dispatch_review,
+                "cao_command",
+                return_value=subprocess.CompletedProcess(["cao"], 0, "Session created: long-session\n", ""),
+            ) as launch, mock.patch.object(dispatch_review, "install_agent_profile"), mock.patch.object(
+                dispatch_review.secrets,
+                "token_hex",
+                return_value="0123456789abcdef",
+            ), mock.patch.object(dispatch_review.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+                self.assertEqual(
+                    dispatch_review.main(
+                        [
+                            "--pr",
+                            pr_url,
+                            "--repo",
+                            repository,
+                            "--provider",
+                            "mock",
+                            "--head-oid",
+                            head_oid,
+                            "--state-dir",
+                            state,
+                        ]
+                    ),
+                    0,
+                )
+
+            requested = launch.call_args.args[0][4]
+            deterministic_base = dispatch_review.work_session_name("review", pr_url, head_oid)
+            digest = hashlib.sha256(deterministic_base.encode("utf-8")).hexdigest()[:16]
+            self.assertLessEqual(len(requested), dispatch_review.CAO_SESSION_NAME_MAX_LENGTH)
+            self.assertLessEqual(
+                len(f"cao-{requested}"), dispatch_review.CAO_EFFECTIVE_SESSION_NAME_MAX_LENGTH
+            )
+            self.assertRegex(requested, r"-0123456789abcdef\Z")
+            self.assertIn(f"-{digest}-0123456789abcdef", requested)
+
     def test_review_launch_uses_fixed_profile_provider_workdir_and_records_session(self) -> None:
         with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
             fixture_root = Path(fixture)
@@ -176,14 +282,20 @@ class DispatchCaoTests(unittest.TestCase):
                 ],
             )
             command = launch.call_args.args[0]
+            session_prefix = "review-acme-widgets-7-head-seven-"
             self.assertEqual(
-                command[:13],
+                command[:4],
                 [
                     "launch",
                     "--agents",
                     "pr-watch-reviewer",
                     "--session-name",
-                    "review-acme-widgets-7-head-seven",
+                ],
+            )
+            self.assertRegex(command[4], rf"\A{session_prefix}[0-9a-f]{{16}}\Z")
+            self.assertEqual(
+                command[5:13],
+                [
                     "--provider",
                     "mock_cli",
                     "--headless",
@@ -196,7 +308,7 @@ class DispatchCaoTests(unittest.TestCase):
             )
             self.assertEqual(command[13], str(fixture_root / ".work" / "checkouts" / "acme-widgets-7-head-seven"))
             message = command[-1]
-            authorization_file = Path(command[13]).resolve() / "context" / "authorization"
+            authorization_file = Path(command[13]) / "context" / "authorization"
             authorization_file_arg = shlex.quote(str(authorization_file))
             self.assertIn("PR URL: https://github.com/acme/widgets/pull/7", message)
             self.assertIn("Head OID: head-seven", message)
@@ -227,6 +339,94 @@ class DispatchCaoTests(unittest.TestCase):
             bind.assert_called_once()
             self.assertEqual(bind.call_args.args[:2], ("authorization-token", "cao-review-session"))
             notify.assert_called_once()
+
+    def test_review_redispatch_uses_distinct_requested_session_names(self) -> None:
+        with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
+            fixture_root = Path(fixture)
+            launch_results = [
+                subprocess.CompletedProcess(["cao"], 0, "Session created: cao-review-attempt-one\n", ""),
+                subprocess.CompletedProcess(["cao"], 0, "Session created: cao-review-attempt-two\n", ""),
+            ]
+            with mock.patch.dict(
+                os.environ,
+                {"PR_WATCH_REPOSITORY": "acme/widgets"},
+                clear=True,
+            ), mock.patch.object(
+                dispatch_review,
+                "cao_root",
+                return_value=fixture_root,
+            ), mock.patch.object(
+                dispatch_review,
+                "control_dir",
+                return_value=fixture_root / "control",
+            ), mock.patch.object(
+                dispatch_review,
+                "compose_instructions",
+                return_value="instructions",
+            ), mock.patch.object(
+                dispatch_review,
+                "reserve_dispatch_and_issue_authorization",
+                side_effect=["authorization-token-one", "authorization-token-two"],
+            ), mock.patch.object(dispatch_review, "bind_gate_session") as bind, mock.patch.object(
+                dispatch_review,
+                "cao_command",
+                side_effect=launch_results,
+            ) as launch, mock.patch.object(
+                dispatch_review,
+                "install_agent_profile",
+            ), mock.patch.object(
+                dispatch_review.secrets,
+                "token_hex",
+                side_effect=["attempt-one", "attempt-two"],
+            ) as token_hex, mock.patch.object(
+                dispatch_review.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0),
+            ):
+                args = [
+                    "--pr",
+                    PR,
+                    "--repo",
+                    "acme/widgets",
+                    "--provider",
+                    "mock",
+                    "--post-mode",
+                    "approval",
+                    "--head-oid",
+                    "head-seven",
+                    "--state-dir",
+                    state,
+                ]
+                self.assertEqual(dispatch_review.main(args), 0)
+                self.assertEqual(dispatch_review.main(args), 0)
+
+            self.assertEqual(launch.call_count, 2)
+            requested_names = [call.args[0][4] for call in launch.call_args_list]
+            prefix = "review-acme-widgets-7-head-seven-"
+            self.assertEqual(
+                [name.removeprefix(prefix) for name in requested_names],
+                ["attempt-one", "attempt-two"],
+            )
+            self.assertTrue(all(name.startswith(prefix) for name in requested_names))
+            self.assertEqual(len(requested_names), len(set(requested_names)))
+            self.assertEqual(token_hex.call_args_list, [mock.call(8), mock.call(8)])
+            self.assertEqual(bind.call_count, 2)
+            self.assertEqual(
+                [call.args[:2] for call in bind.call_args_list],
+                [
+                    ("authorization-token-one", "cao-review-attempt-one"),
+                    ("authorization-token-two", "cao-review-attempt-two"),
+                ],
+            )
+            for call in bind.call_args_list:
+                self.assertEqual(set(call.kwargs), {"env"})
+                self.assertEqual(call.kwargs["env"]["PR_WATCH_REPOSITORY"], "acme/widgets")
+            records = [json.loads(line) for line in (Path(state) / "dispatches.jsonl").read_text().splitlines()]
+            self.assertEqual(
+                [record["session_name"] for record in records],
+                ["cao-review-attempt-one", "cao-review-attempt-two"],
+            )
+
 
     def test_review_launch_failure_records_stderr_and_does_not_mark_dispatch(self) -> None:
         with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:
@@ -273,6 +473,41 @@ class DispatchCaoTests(unittest.TestCase):
             records = [json.loads(line) for line in (Path(state) / "events.jsonl").read_text().splitlines()]
             self.assertEqual(records[-1]["event"], "failed")
             self.assertEqual(records[-1]["error"], "Could not write review authorization file: permission denied")
+    def test_authorization_symlink_rejected_without_launch_and_outside_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as outside:
+            fixture_root = Path(fixture)
+            outside_file = Path(outside) / "authorization"
+            outside_file.write_text("outside-content\n", encoding="utf-8")
+
+            def link_authorization(_pr_url: str, workdir: Path) -> None:
+                context = workdir / "context"
+                context.mkdir()
+                (context / "authorization").symlink_to(outside_file)
+
+            with mock.patch.dict(os.environ, {"PR_WATCH_REPOSITORY": "acme/widgets"}, clear=True), mock.patch.object(
+                dispatch_review, "cao_root", return_value=fixture_root
+            ), mock.patch.object(dispatch_review, "compose_instructions", return_value="instructions"), mock.patch.object(
+                dispatch_review,
+                "reserve_dispatch_and_issue_authorization",
+                return_value="authorization-token",
+            ), mock.patch.object(
+                dispatch_review, "write_pr_context", side_effect=link_authorization
+            ), mock.patch.object(dispatch_review, "cao_command") as launch, mock.patch.object(
+                dispatch_review, "install_agent_profile"
+            ):
+                self.assertEqual(
+                    dispatch_review.main(["--pr", PR, "--repo", "acme/widgets", "--head-oid", "head-seven", "--state-dir", state]),
+                    1,
+                )
+
+            launch.assert_not_called()
+            self.assertEqual(outside_file.read_text(encoding="utf-8"), "outside-content\n")
+            authorization_file = fixture_root / ".work" / "checkouts" / "acme-widgets-7-head-seven" / "context" / "authorization"
+            self.assertTrue(authorization_file.is_symlink())
+            records = [json.loads(line) for line in (Path(state) / "events.jsonl").read_text().splitlines()]
+            self.assertEqual(records[-1]["event"], "failed")
+            self.assertIn("Could not write review authorization file", records[-1]["error"])
+
 
     def test_checkout_failure_records_failed_dispatch_without_launching_reviewer(self) -> None:
         with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as state:

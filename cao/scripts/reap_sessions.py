@@ -273,7 +273,7 @@ def missing_review_delivery(
 
 
 def append_delivery_failure(record: Mapping[str, Any], error_message: str) -> bool:
-    """Append one delivery-failed event, returning false when already recorded."""
+    """Append one delivery-failed event unless this lifecycle already failed."""
     state_dir = record.get("state_dir")
     pr_url = record.get("pr_url")
     head_oid = record.get("head_oid")
@@ -309,18 +309,27 @@ def append_delivery_failure(record: Mapping[str, Any], error_message: str) -> bo
         with lock_path.open("a+", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             try:
+                latest_event: str | None = None
                 if path.exists():
                     for line in path.read_text(encoding="utf-8").splitlines():
                         try:
                             existing = json.loads(line)
                         except json.JSONDecodeError:
                             continue
+                        if not isinstance(existing, dict):
+                            continue
                         if (
-                            isinstance(existing, dict)
-                            and existing.get("event") == "delivery-failed"
-                            and existing.get("session_name") == session_name
+                            existing.get("pr_url") != pr_url
+                            or existing.get("head_oid") != head_oid
+                            or existing.get("policy_hash") != policy_hash
+                            or existing.get("session_name") != session_name
                         ):
-                            return False
+                            continue
+                        event = existing.get("event")
+                        if isinstance(event, str) and event in {"delivery-failed", "dispatched"}:
+                            latest_event = event
+                if latest_event == "delivery-failed":
+                    return False
                 with path.open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(event_record, separators=(",", ":")))
                     stream.write("\n")

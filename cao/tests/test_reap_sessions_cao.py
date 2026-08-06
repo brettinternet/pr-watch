@@ -144,6 +144,24 @@ class ReapSessionsTests(unittest.TestCase):
         )
         notify.assert_called_once_with(record)
 
+    def test_completed_reviewer_retry_after_redispatch_records_and_notifies_again(self) -> None:
+        record = self._write_dispatch()
+        events_path = self.control / "events.jsonl"
+        dispatched = {**record, "event": "dispatched"}
+        events_path.write_text(json.dumps(dispatched) + "\n", encoding="utf-8")
+        with mock.patch.object(reap_sessions, "notify_delivery_failure", return_value=True) as notify:
+            self.run_reaper([terminal("aaaaaaaa", "completed")])
+            self.run_reaper([terminal("aaaaaaaa", "completed")])
+            self.assertEqual(notify.call_count, 1)
+            with events_path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(dispatched) + "\n")
+            code, _ = self.run_reaper([terminal("aaaaaaaa", "completed")])
+        self.assertEqual(code, 0)
+        events = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([event["event"] for event in events], ["dispatched", "delivery-failed", "dispatched", "delivery-failed"])
+        self.assertEqual(notify.call_count, 2)
+
+
     def test_completed_reviewer_with_review_is_not_delivery_failure(self) -> None:
         record = self._write_dispatch()
         pr_url = record["pr_url"]

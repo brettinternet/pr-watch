@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import shlex
@@ -43,6 +44,11 @@ from review_safety import (
 
 
 DEFAULT_INSTRUCTIONS = "Review for correctness, security, regressions, and missing tests."
+# CAO adds the fixed ``cao-`` prefix before validating its 64-character limit.
+CAO_SESSION_NAME_MAX_LENGTH = 60
+CAO_EFFECTIVE_SESSION_NAME_MAX_LENGTH = 64
+SESSION_IDENTITY_DIGEST_LENGTH = 16
+
 REVIEW_MESSAGE_TEMPLATE = Template(
     """Review one GitHub pull request.
 
@@ -208,6 +214,16 @@ def parse_args(argv: list[str]) -> tuple[dict[str, str] | None, int]:
 def json_compact(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
+def build_requested_session_name(base: str, attempt: str) -> str:
+    """Build a CAO session name within its limit while preserving identity."""
+    suffix = f"-{attempt}"
+    available_base_length = CAO_SESSION_NAME_MAX_LENGTH - len(suffix)
+    if len(base) > available_base_length:
+        digest = hashlib.sha256(base.encode("utf-8")).hexdigest()[:SESSION_IDENTITY_DIGEST_LENGTH]
+        prefix_length = available_base_length - len(digest) - 1
+        base = f"{base[:prefix_length]}-{digest}"
+    return f"{base}{suffix}"
+
 
 def jq_alternative(value: dict[str, Any], paths: list[tuple[str, ...]]) -> Any:
     """Resolve jq's ``//`` chain (only false and null are absent)."""
@@ -279,7 +295,12 @@ def failed_record(
 
 def write_authorization_file(path: Path, token: str) -> None:
     """Write a single-dispatch authorization capability with mode 0600."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    parent = path.parent
+    if parent.is_symlink():
+        raise OSError(f"Refusing to write authorization file through symlinked directory: {parent}")
+    parent.mkdir(parents=True, exist_ok=True)
+    if parent.is_symlink():
+        raise OSError(f"Refusing to write authorization file through symlinked directory: {parent}")
     flags = os.O_WRONLY | os.O_CREAT
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -388,7 +409,7 @@ def main(argv: list[str]) -> int:
         return fail("Review publication requires a PR head OID (--head-oid or a successful gh pr view).")
 
     direct_reviewer = str(values["direct_reviewer"]).strip().lstrip("@").lower()
-    requested_session_name = work_session_name("review", pr_url, head_oid)
+    requested_session_name = build_requested_session_name(work_session_name("review", pr_url, head_oid), secrets.token_hex(8))
     dispatch_policy_hash = policy_hash(
         profile="pr-watch-reviewer",
         instructions=instructions,
@@ -430,7 +451,7 @@ def main(argv: list[str]) -> int:
         failed_record(state_dir, timestamp, pr_url, head_oid, dispatch_policy_hash, str(exc))
         print(f"CAO dispatch failed for {pr_url}: {exc}", file=sys.stderr)
         return 1
-    authorization_file = (workdir / "context" / "authorization").resolve()
+    authorization_file = workdir / "context" / "authorization"
     try:
         write_authorization_file(authorization_file, review_authorization)
     except (OSError, UnicodeError) as exc:
