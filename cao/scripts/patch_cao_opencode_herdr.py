@@ -13,8 +13,10 @@ CAO_PACKAGE = "cli-agent-orchestrator"
 CAO_VERSION = "2.4.1"
 HERDR_MODULE = "cli_agent_orchestrator.backends.herdr_backend"
 
-# Keep this match deliberately narrow.  The patch must fail closed when CAO
-# changes this condition, rather than silently editing a similar implementation.
+# Keep these matches deliberately narrow.  The patch must fail closed when CAO
+# changes either implementation detail, rather than silently editing a similar
+# implementation.  V2 keeps the v1 send_keys guard and teaches the resolver to
+# select OpenCode from any foreground process entry.
 EXPECTED_CONDITION = (
     "        if force_bracketed_paste and not self._pane_is_bracketed_paste_incompatible(\n"
     "            session_name, window_name\n"
@@ -25,6 +27,20 @@ PATCHED_CONDITION = (
     "            session_name, window_name\n"
     '        ) and self.get_pane_current_command(session_name, window_name) != "opencode":\n'
 )
+EXPECTED_RESOLVER = (
+    '            processes = info.get("foreground_processes")\n'
+    "            if not processes:\n"
+    "                return None\n"
+    '            return cast(Optional[str], processes[0].get("name"))\n'
+)
+PATCHED_RESOLVER = (
+    '            processes = info.get("foreground_processes")\n'
+    "            if not processes:\n"
+    "                return None\n"
+    '            if any(process.get("name") == "opencode" for process in processes):\n'
+    '                return "opencode"\n'
+    '            return cast(Optional[str], processes[0].get("name"))\n'
+)
 
 
 class PatchError(RuntimeError):
@@ -34,9 +50,9 @@ class PatchError(RuntimeError):
 def patch_herdr_backend(target: Path | str) -> bool:
     """Patch *target* and return whether its source changed.
 
-    The operation recognizes only the exact CAO 2.4.1 condition above.  A
-    source file that is already patched is accepted for idempotence; every
-    other source shape is rejected without writing the file.
+    The operation recognizes canonical CAO 2.4.1 source, the v1 patch, and the
+    final v2 source.  Every other source shape is rejected without writing the
+    file.
     """
     path = Path(target)
     try:
@@ -45,18 +61,41 @@ def patch_herdr_backend(target: Path | str) -> bool:
     except (OSError, UnicodeError) as exc:
         raise PatchError(f"cannot read CAO Herdr backend {path}: {exc}") from exc
 
-    expected_count = source.count(EXPECTED_CONDITION)
-    patched_count = source.count(PATCHED_CONDITION)
-    if patched_count:
-        if patched_count != 1 or expected_count:
-            raise PatchError(f"unexpected mixed or duplicate patch markers in {path}")
+    expected_condition_count = source.count(EXPECTED_CONDITION)
+    patched_condition_count = source.count(PATCHED_CONDITION)
+    expected_resolver_count = source.count(EXPECTED_RESOLVER)
+    patched_resolver_count = source.count(PATCHED_RESOLVER)
+
+    is_canonical = (
+        expected_condition_count == 1
+        and patched_condition_count == 0
+        and expected_resolver_count == 1
+        and patched_resolver_count == 0
+    )
+    is_v1 = (
+        expected_condition_count == 0
+        and patched_condition_count == 1
+        and expected_resolver_count == 1
+        and patched_resolver_count == 0
+    )
+    is_v2 = (
+        expected_condition_count == 0
+        and patched_condition_count == 1
+        and expected_resolver_count == 0
+        and patched_resolver_count == 1
+    )
+
+    if is_v2:
         return False
-    if expected_count != 1:
+    if not (is_canonical or is_v1):
         raise PatchError(
-            f"unsupported CAO Herdr source in {path}: expected one exact 2.4.1 condition"
+            f"unsupported or mixed CAO Herdr source in {path}: expected canonical, v1, or v2"
         )
 
-    patched_source = source.replace(EXPECTED_CONDITION, PATCHED_CONDITION, 1)
+    patched_source = source
+    if is_canonical:
+        patched_source = patched_source.replace(EXPECTED_CONDITION, PATCHED_CONDITION, 1)
+    patched_source = patched_source.replace(EXPECTED_RESOLVER, PATCHED_RESOLVER, 1)
     try:
         with path.open("w", encoding="utf-8", newline="") as target_file:
             target_file.write(patched_source)
