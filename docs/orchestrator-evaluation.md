@@ -9,6 +9,8 @@ Evidence is cited as `path:line`. Claims not directly observed are marked `[INFE
 For the portable, project-agnostic version of the CAO lessons here — including backlog
 polling, scheduling, and a Temporal integration sketch — see
 [`cao-orchestration-patterns.md`](cao-orchestration-patterns.md).
+For the OpenHands feasibility assessment and bounded reviewer spike, see
+[`openhands-evaluation-plan.md`](openhands-evaluation-plan.md).
 
 ## Evaluation context
 
